@@ -90,6 +90,17 @@ def check(api, args):
                           hosts=[urlsplit(ORIGIN).netloc], approvedTypes=list(recipes.values()),
                           installation=p["installation"], acknowledgeUnsigned=True)
         call("PluginService/SetPluginActivation", **activation)
+        smoke = {"format": 1, "variables": {}, "flows": [{
+            "key": "de03fd51-24ae-4aeb-a682-40539c14d530", "name": "WordPress · public posts",
+            "credentials": [], "settings": {"tags": ["node-smoke-test"]},
+            "definition": {"edges": [{"from": "start", "to": "read"}], "nodes": [
+                {"id": "start", "type": "trigger.start", "position": {"x": 0, "y": 0}, "config": {}},
+                {"id": "read", "type": kind, "position": {"x": 270, "y": 0},
+                 "config": {"operation": "find", "siteOrigin": "https://blog.example.org"}},
+            ]}}]}
+        if args.marketplace:
+            assert json.loads(Path("smoke.json").read_text()) == smoke
+        flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(smoke))["flowIds"]
 
         def create(name, recipe, fields):
             return call("CredentialService/CreateCredential", name=name, type=recipe, fields=fields)["credential"]["id"]
@@ -130,17 +141,51 @@ def check(api, args):
                           (dict(DOC, operation="createPost"), 1)]:
             result = api.run(call, kind, dict(siteOrigin=ORIGIN, **fields), [ITEM]*n)
             assert result["status"] == "failed" and not calls
+        mode, auth = "batch", "Basic"
+        before = len(passwords)
+        result = api.run(call, kind, dict(siteOrigin=ORIGIN, operation="createUser", credential=accounts[auth][1][1],
+                                          username="{{ $json.user }}", email="{{ $json.email }}"),
+                         [dict(user=f"user{i}", email=f"user{i}@example.org") for i in range(16)])
+        assert result["status"] == "succeeded" and len(passwords)-before == 16
+        assert [body["username"] for _, _, body in calls] == [f"user{i}" for i in range(16)]
+        assert all(secret not in json.dumps(result) for secret in passwords)
+        calls.clear()
         if args.migration:
-            for strategy, fields in [("Basic", dict(operation="updatePost", postId="7", status="publish")),
+            for old, new, site in [("", "Basic", ORIGIN), ("Basic", "Bearer", ORIGIN),
+                                   ("Bearer", "Basic", ORIGIN), ("", "", "http://blog.example.org:9443")]:
+                flow = call("FlowService/CreateFlow", name="Unsupported WordPress binding")["flow"]
+                start, = flow["nodes"]
+                config = dict(siteOrigin=site, credential=accounts[old][0][1])
+                flow.update(nodes=[start, dict(id="step", type=NATIVE, configJson=json.dumps(config))],
+                            edges=[{"from": start["id"], "to": "step"}])
+                saved = call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])["flow"]
+                preview = call("FlowService/ReviewPluginReplacement", flowId=saved["id"], nodeId="step",
+                               draftVersion=saved["draftVersion"], credentialId=accounts[new][1][1])
+                assert preview["blockers"] and not preview.get("review")
+            for strategy, fields in [("", {}), ("Basic", dict(operation="updatePost", postId="7", status="publish")),
                                       ("Bearer", dict(search="legacy"))]:
                 api.migration(call, accounts[strategy], dict(siteOrigin=ORIGIN, **fields), activation)
                 assert not calls
+            api.check_second_version(call, args.bundle, activation, flow_id)
+        other = call("TeamService/CreateTenant", name="Second", slug="second")["tenantId"]
+        call("TeamService/SwitchTenant", tenantId=other)
+        assert not call("PluginService/ListPlugins").get("plugins")
+        try:
+            api.run(call, kind, dict(siteOrigin=ORIGIN), [ITEM])
+        except RuntimeError as err:
+            assert SECRET not in str(err)
+        else:
+            raise AssertionError("foreign WordPress kind unexpectedly admitted")
+        assert not calls
+        if args.export_smoke:
+            args.export_smoke.write_text(json.dumps(smoke, ensure_ascii=False, indent=2)+"\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path, default=Path("target/wp.wormation-plugin"))
+    parser.add_argument("--export-smoke", type=Path)
     for flag in ["migration", "marketplace", "timeout"]:
         parser.add_argument("--"+flag, action="store_true")
     args = parser.parse_args()
