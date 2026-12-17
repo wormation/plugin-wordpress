@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "de03fd51-24ae-4aeb-a682-40539c14d530",
+      "name": "WordPress · public posts",
+      "credentials": [],
+      "settings": {
+        "tags": [
+          "node-smoke-test"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "read"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "read",
+            "type": "tenantpkg.wordpress.wordpress.content@0.1.0:7305816c93866f83519edc92fe571ad36cf77e593adf24c9c14f574335679912",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "operation": "find",
+              "siteOrigin": "https://blog.example.org"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
