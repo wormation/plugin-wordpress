@@ -1,0 +1,36 @@
+id = "wordpress"
+version = "0.1.0"
+kinds = ["wordpress.content"]
+tenant_hosts = true
+icon = "newspaper"
+protocol = "0.3.0"
+
+[execution."wordpress.content"]
+automatic_retry = false
+requires = ["expressions", "batch", "http", "paged-reads", "extended-pages", "random-hex"]
+
+[[credential_types]]
+id = "basic"
+label = "WordPress application password"
+expose = true
+service_url = { label = "WordPress site URL", placeholder = "https://example.org/blog", path = true }
+fields = [{ name = "user", label = "Username", secret = false }, { name = "password", label = "Application password", secret = true }]
+auth = { kind = "basic", username = "user", password = "password" }
+
+[[credential_types]]
+id = "bearer"
+label = "WordPress bearer token"
+expose = true
+service_url = { label = "WordPress site URL", placeholder = "https://example.org/blog", path = true }
+fields = [{ name = "token", label = "Token", secret = true }]
+auth = { kind = "bearer", token = "token" }
+
+[[credential_bindings]]
+type = "basic"
+kinds = ["wordpress.content"]
+required = false
+
+[[credential_bindings]]
+type = "bearer"
+kinds = ["wordpress.content"]
+required = false
