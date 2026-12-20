@@ -34,6 +34,9 @@ pub(super) fn fields() -> Value {
         json!({"name":"pagination","label":"Pagination","type":"select","default":"one","options":[{"value":"one","label":"One page"},{"value":"all","label":"All pages"}],"showIf":{"operation":["find","findPages","findUsers"]}}),
         json!({"name":"page","label":"Page","type":"string","expression":true,"default":"1","showIf":{"operation":lists,"pagination":["one"]}}),
         json!({"name":"pageSize","label":"Page size (1–25)","type":"number","default":10,"showIf":{"operation":lists}}),
+        json!({"name":"groupedPage","label":"Grouped page","type":"boolean","widget":"checkbox",
+            "default":false,"showIf":{"operation":lists},
+            "description":"Return the resource array and nextPage in one item per input. Leave unchecked for one item per record."}),
     ];
     for (name, label, ops) in [
         ("postId", "Post ID", ["get", "updatePost"]),

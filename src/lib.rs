@@ -1,6 +1,9 @@
 use scraper::Html;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::Cell;
+#[cfg(test)]
+use tests::host;
 use url::Url;
 use wormation_plugin_sdk::guest_v3::{self as api, *};
 
@@ -9,6 +12,43 @@ mod schema;
 
 const KIND: &str = "wordpress.content";
 const MAX_REPLY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_OUTPUT_ITEMS: usize = 100_000;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Budget {
+    items: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    const EMPTY: Self = Self { items: 0, bytes: 2 }; // JSON array delimiters
+
+    fn encode(&mut self, values: Vec<Value>) -> Result<Vec<String>, &'static str> {
+        if self.items + values.len() > MAX_OUTPUT_ITEMS {
+            return Err("WordPress output exceeds 100,000 items");
+        }
+        let mut encoded = Vec::with_capacity(values.len());
+        let mut bytes = self.bytes;
+        for value in values {
+            let item = value.to_string();
+            bytes += item.len() + usize::from(self.items != 0 || !encoded.is_empty());
+            if bytes > MAX_OUTPUT_BYTES {
+                return Err("WordPress output exceeds 16 MiB");
+            }
+            encoded.push(item);
+        }
+        self.bytes = bytes;
+        self.items += encoded.len();
+        Ok(encoded)
+    }
+}
+
+// Protocol v3 uses one fresh guest instance for all windows of an execution.
+thread_local! {
+    static BUDGET: Cell<Budget> = const { Cell::new(Budget::EMPTY) };
+}
+
 struct WordPress;
 
 impl api::exports::wormation::node::node::Guest for WordPress {
@@ -39,6 +79,11 @@ impl api::exports::wormation::node::node::Guest for WordPress {
             .map_or(Some("find"), Value::as_str)
             .ok_or_else(|| NodeError::Config("Select a WordPress operation".into()))?;
         let plan = operations::Plan::new(name, &config, batch.total).map_err(NodeError::Config)?;
+        let mut budget = if batch.offset == 0 {
+            Budget::EMPTY
+        } else {
+            BUDGET.get()
+        };
         let mut rows = Vec::new();
         for port in ctx.inputs.iter().filter(|p| p.port == "main") {
             let items: Vec<serde::de::IgnoredAny> = serde_json::from_str(&port.items)
@@ -49,11 +94,22 @@ impl api::exports::wormation::node::node::Guest for WordPress {
                     index: batch.offset + index as u32,
                 };
                 match plan.request(&base, &source) {
-                    Ok(item) => rows.push(Outcome::Item(OutputItem {
-                        port: "main".into(),
-                        item: item.to_string(),
-                        origin: Some(source),
-                    })),
+                    Ok(values) => {
+                        let items = budget.encode(values).map_err(|limit| {
+                            NodeError::Execution(if plan.write() {
+                                format!("{limit}; {}", operations::UNCERTAIN)
+                            } else {
+                                limit.into()
+                            })
+                        })?;
+                        rows.extend(items.into_iter().map(|item| {
+                            Outcome::Item(OutputItem {
+                                port: "main".into(),
+                                item,
+                                origin: Some(source.clone()),
+                            })
+                        }));
+                    }
                     Err(error) => {
                         rows.push(Outcome::Failure(ItemError {
                             origin: source,
@@ -66,6 +122,7 @@ impl api::exports::wormation::node::node::Guest for WordPress {
                 }
             }
         }
+        BUDGET.set(budget);
         Ok(NodeResult::Output(rows))
     }
 }

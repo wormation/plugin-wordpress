@@ -16,6 +16,10 @@
           {
             "from": "start",
             "to": "read"
+          },
+          {
+            "from": "read",
+            "to": "out"
           }
         ],
         "nodes": [
@@ -30,14 +34,31 @@
           },
           {
             "id": "read",
-            "type": "tenantpkg.wordpress.wordpress.content@0.1.0:7305816c93866f83519edc92fe571ad36cf77e593adf24c9c14f574335679912",
+            "type": "tenantpkg.wordpress.wordpress.content@0.2.0:1ea2f4c0ab73f7d8a168b47a926f09528260a43be279682909c8d68025622da2",
             "position": {
               "x": 270,
               "y": 0
             },
             "config": {
               "operation": "find",
-              "siteOrigin": "https://blog.example.org"
+              "siteOrigin": "https://blog.example.org:9443"
+            }
+          },
+          {
+            "id": "out",
+            "type": "core.set",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "postId",
+                  "value": "{{ $json.id }}"
+                }
+              ]
             }
           }
         ]

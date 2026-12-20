@@ -22,11 +22,13 @@ pub(super) struct Plan<'a> {
     resource: Resource,
     action: Action,
     all: bool,
+    grouped: bool,
     size: u64,
 }
 
-const LARGE: &str = "collection exceeds limits; choose One page and follow nextPage";
-const UNCERTAIN: &str = "write may have succeeded; check WordPress before retrying";
+const LARGE: &str =
+    "collection exceeds limits; choose One page with Grouped page and follow nextPage";
+pub(super) const UNCERTAIN: &str = "write may have succeeded; check WordPress before retrying";
 const INVALID: &str = "invalid WordPress response";
 
 impl Resource {
@@ -116,9 +118,13 @@ impl<'a> Plan<'a> {
             resource,
             action,
             all: false,
+            grouped: false,
             size: 10,
         };
         if action == List {
+            if let Some(value) = config.get("groupedPage") {
+                plan.grouped = value.as_bool().ok_or("Grouped page must be a boolean")?;
+            }
             if !matches!(resource, Tags | Categories) {
                 plan.all = match setting(config, "pagination", "one")? {
                     "one" => false,
@@ -159,7 +165,7 @@ impl<'a> Plan<'a> {
         }
         Ok(plan)
     }
-    fn write(&self) -> bool {
+    pub(super) fn write(&self) -> bool {
         matches!(self.action, Action::Create | Action::Update)
     }
     fn id_key(&self) -> &'static str {
@@ -260,7 +266,7 @@ impl<'a> Plan<'a> {
         Ok(body)
     }
 
-    pub(super) fn request(&self, origin: &Url, scope: &Source) -> Result<Value, String> {
+    pub(super) fn request(&self, origin: &Url, scope: &Source) -> Result<Vec<Value>, String> {
         let write = self.write();
         let mut url = origin.clone();
         let path = format!(
@@ -307,10 +313,10 @@ impl<'a> Plan<'a> {
         if password.is_some_and(|secret| result.to_string().contains(&secret)) {
             return Err(UNCERTAIN.into());
         }
-        Ok(result)
+        Ok(vec![result])
     }
 
-    fn list(&self, mut url: Url, scope: &Source) -> Result<Value, String> {
+    fn list(&self, mut url: Url, scope: &Source) -> Result<Vec<Value>, String> {
         let search = self.text("search", scope)?;
         if search.len() > 1024 {
             return Err("search exceeds 1024 bytes".into());
@@ -329,7 +335,10 @@ impl<'a> Plan<'a> {
         if !search.trim().is_empty() {
             url.query_pairs_mut().append_pair("search", search.trim());
         }
+        // Stage this input until every page has been validated. Keep the
+        // original grouped projection's byte ceiling in both output modes.
         let mut rows = Vec::new();
+        let mut previous_total = None;
         let mut bytes = json!({(self.resource.path()):[],"nextPage":null})
             .to_string()
             .len();
@@ -340,35 +349,46 @@ impl<'a> Plan<'a> {
                     .query_pairs_mut()
                     .append_pair("page", &page.to_string());
             }
-            let (body, total) = send(request, None)?;
+            let (body, headers) = send(request, None)?;
+            let total = page_count(&headers)?;
             let Value::Array(values) = body else {
                 return Err(INVALID.into());
             };
             if values.len() as u64 > self.size {
                 return Err("more records than requested".into());
             }
-            if self.all {
-                let last = total.ok_or("invalid or missing X-WP-TotalPages")?;
-                if last > 100 || rows.len() + values.len() > 1000 {
+            if let Some(last) = total {
+                if self.all && (last > 100 || rows.len() + values.len() > 1000) {
                     return Err(LARGE.into());
                 }
-                if !(last == 0 && page == 1 && values.is_empty())
-                    && (last < page || values.is_empty())
+                let empty = last == 0 && page == 1 && values.is_empty();
+                if previous_total.is_some_and(|prior| prior != last)
+                    || (!empty && (last < page || values.is_empty()))
                 {
                     return Err("inconsistent X-WP-TotalPages".into());
                 }
+                previous_total = total;
+            } else if self.all {
+                return Err("missing X-WP-TotalPages".into());
             }
             for value in values {
                 let row = self.resource.project(value, false, None)?;
-                bytes += row.to_string().len() + usize::from(!rows.is_empty());
-                if self.all && bytes > MAX_REPLY_BYTES {
-                    return Err(LARGE.into());
+                if self.all {
+                    bytes += row.to_string().len() + usize::from(!rows.is_empty());
+                    if bytes > MAX_REPLY_BYTES {
+                        return Err(LARGE.into());
+                    }
                 }
                 rows.push(row);
             }
             let next = total.filter(|last| page < *last).map(|_| page + 1);
             if !self.all || next.is_none() {
-                return Ok(json!({(self.resource.path()):rows,"nextPage":next}));
+                if self.grouped {
+                    let mut group = json!({"nextPage":next});
+                    group[self.resource.path()] = Value::Array(rows);
+                    return Ok(vec![group]);
+                }
+                return Ok(rows);
             }
             if rows.len() >= 1000 {
                 return Err(LARGE.into());
@@ -378,7 +398,22 @@ impl<'a> Plan<'a> {
     }
 }
 
-fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Option<u64>), String> {
+fn page_count(headers: &[(String, String)]) -> Result<Option<u64>, String> {
+    let mut total = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("x-wp-totalpages") {
+            if total.is_some() {
+                return Err("duplicate X-WP-TotalPages".into());
+            }
+            total = Some(value.parse().map_err(|_| "invalid X-WP-TotalPages")?);
+        }
+    }
+    Ok(total)
+}
+
+type Headers = Vec<(String, String)>;
+
+fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers), String> {
     let write = body.is_some();
     let reply = host::http_fetch(&host::HttpRequest {
         url: url.into(),
@@ -410,12 +445,7 @@ fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Option<u64>), String>
         };
         return Err(format!("{message} (HTTP {})", reply.status));
     }
-    let total = reply
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-wp-totalpages"))
-        .and_then(|(_, v)| v.parse().ok());
     let value =
         serde_json::from_slice(&reply.body).map_err(|_| if write { UNCERTAIN } else { INVALID })?;
-    Ok((value, total))
+    Ok((value, reply.headers))
 }
