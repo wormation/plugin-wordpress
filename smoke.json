@@ -34,7 +34,7 @@
           },
           {
             "id": "read",
-            "type": "tenantpkg.wordpress.wordpress.content@0.2.0:1ea2f4c0ab73f7d8a168b47a926f09528260a43be279682909c8d68025622da2",
+            "type": "tenantpkg.wordpress.wordpress.content@0.2.0:a73865b456f3e03c31be615c007c8c05e46e7d950fdde18c174958e352eda89e",
             "position": {
               "x": 270,
               "y": 0
