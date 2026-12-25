@@ -201,7 +201,9 @@ loopback. Parity checks the installed component digest, imports and runs
 the smoke flow, and saves and reopens drafts in both output modes. If a
 local build has a different digest, use `--export-smoke target/smoke.json`
 to verify it with a matching temporary flow. Refresh the checked-in
-`smoke.json` with `--export-smoke smoke.json` for the verified candidate.
+`smoke.json` with `--export-smoke smoke.json` using the verified GitHub CI
+candidate and its extracted `plugin.wasm` in a separate directory. Keep the
+development link pointed at the local build.
 
 Parity verifies the published 0.2.0 digest and exercises a draft upgrade
 and rollback. Override its location with `--previous PATH`. Run
