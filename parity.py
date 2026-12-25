@@ -183,6 +183,8 @@ def check(api, args):
             return None, {}
         if mode == "forbidden":
             return 403, {"message": SECRET}
+        if mode == "blocked-pages":
+            return 403, b"<html>private-detail</html>", {"Content-Type": "text/html; charset=UTF-8"}
         row = dict(id=7, link=ORIGIN + "/article", name="A &amp; B", slug="café",
                    title={"rendered": "A <b>title</b>"}, content={"rendered": "<script>drop</script>Text"})
         if url.path.endswith("/users"):
@@ -368,6 +370,13 @@ def check(api, args):
                     assert result["status"] == "failed"
             print("Atomic pages, empty first input, duplicates, index 15, collect and stop passed", flush=True)
         verify_origins()
+        calls.clear()
+        mode, auth = "blocked-pages", "Basic"
+        result = api.run(call, kind, dict(resource="pages", operation="findPages",
+                                         credential=accounts[auth][1][1]), [ITEM])
+        assert result["status"] == "failed" and len(calls) == 1
+        assert "HTML access denial" in result["error"] and "HTTP 403" in result["error"]
+        assert "private-detail" not in json.dumps(result)
         calls.clear()
         mode, auth = "subdir", "Bearer"
         sub = create("Subdirectory", recipes[auth], dict(origin=ORIGIN+"/blog", token=SECRET))

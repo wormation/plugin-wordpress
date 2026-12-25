@@ -7,7 +7,7 @@
       "name": "WordPress · list posts",
       "credentials": [
         {
-          "type": "plugin:69f0185d488ce6f0f7b6bf08881ac6b63213e11bfa00fb9aeae0586730bcbd1e",
+          "type": "plugin:99f20f74474fe17a83750dcc1deb597490631a61e884c36124bafd062ade28e1",
           "name": "WordPress smoke account"
         }
       ],
@@ -39,7 +39,7 @@
           },
           {
             "id": "read",
-            "type": "tenantpkg.wordpress.wordpress.content@0.3.2:7f9b3efa4e77ee4501f4a1592e441101e46ff4a0d0526a9f4a7233748708e2c2",
+            "type": "tenantpkg.wordpress.wordpress.content@0.3.3:4e14cd111a39240f475174e49f77c66e9d4c6219f0ec1d83ba830c01e711e9f5",
             "position": {
               "x": 270,
               "y": 0

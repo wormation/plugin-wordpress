@@ -251,6 +251,52 @@ fn lists_preserve_order_duplicates_and_safe_fields() {
 }
 
 #[test]
+fn forbidden_pages_use_safe_response_specific_guidance() {
+    for (content_type, body, expected) in [
+        (
+            "Text/HTML; charset=utf-8",
+            "<html>private-detail</html>",
+            "HTML access denial",
+        ),
+        (
+            "application/json",
+            r#"{"code":"rest_cannot_read","message":"private-detail"}"#,
+            "permissions for this resource",
+        ),
+        (
+            "application/json",
+            r#"{"code":"rest_not_logged_in"}"#,
+            "Authorization header forwarding",
+        ),
+        (
+            "application/json",
+            r#"{"code":"private-detail"}"#,
+            "REST API restrictions",
+        ),
+        ("text/plain", "private-detail", "REST API restrictions"),
+    ] {
+        let response = host::HttpResponse {
+            status: 403,
+            headers: vec![
+                ("Content-Type".into(), content_type.into()),
+                ("X-Debug".into(), "private-detail".into()),
+            ],
+            body: body.as_bytes().to_vec(),
+        };
+        let rows = run(
+            json!({"resource":"pages","operation":"findPages"}),
+            vec![response],
+        );
+        let [Outcome::Failure(error)] = rows.as_slice() else {
+            panic!("expected one failure")
+        };
+        assert!(error.message.contains(expected));
+        assert!(error.message.ends_with("(HTTP 403)"));
+        assert!(!error.message.contains("private-detail"));
+    }
+}
+
+#[test]
 fn writes_keep_direct_receipts_and_ignore_grouping() {
     let config = json!({"operation":"createPost","credential":{"url":"https://example.org","type":"basic"},
         "title":"Draft","groupedPage":"ignored"});

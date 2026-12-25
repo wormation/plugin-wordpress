@@ -630,7 +630,7 @@ fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers, u16), String
         }
     })?;
     if !(200..300).contains(&reply.status) {
-        return Err(status_error(reply.status, write));
+        return Err(status_error(&reply, write));
     }
     let value = serde_json::from_slice(&reply.body).map_err(|_| {
         let message = if write { UNCERTAIN } else { INVALID };
@@ -639,10 +639,46 @@ fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers, u16), String
     Ok((value, reply.headers, reply.status))
 }
 
-pub(super) fn status_error(status: u16, write: bool) -> String {
+// A proxy or security plugin can deny a request before WordPress checks the
+// account. Only return fixed messages, never remote text, codes or headers.
+fn forbidden(reply: &host::HttpResponse) -> &'static str {
+    let html = reply.headers.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("content-type")
+            && value
+                .split(';')
+                .next()
+                .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("text/html"))
+    });
+    if html {
+        return "site returned an HTML access denial; check web server and security rules for /wp-json/";
+    }
+    if reply.body.len() <= 65536
+        && let Ok(error) = serde_json::from_slice::<Value>(&reply.body)
+    {
+        match error.get("code").and_then(Value::as_str) {
+            Some(
+                "rest_cannot_create"
+                | "rest_cannot_edit"
+                | "rest_cannot_read"
+                | "rest_cannot_view"
+                | "rest_forbidden_context",
+            ) => {
+                return "WordPress denied this operation; check the account's permissions for this resource";
+            }
+            Some("rest_not_logged_in") => {
+                return "WordPress did not recognize the connection; check REST authentication and Authorization header forwarding";
+            }
+            _ => {}
+        }
+    }
+    "access denied; check REST API restrictions and the account's permissions"
+}
+
+pub(super) fn status_error(reply: &host::HttpResponse, write: bool) -> String {
+    let status = reply.status;
     let message = match status {
         401 => "authentication failed; check the connection",
-        403 => "permission denied; check the WordPress role",
+        403 => forbidden(reply),
         404 => "resource not found; check the site and ID",
         429 => "throttled; reduce request volume",
         200..=299 | 408 | 500..=599 if write => UNCERTAIN,

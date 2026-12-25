@@ -46,7 +46,7 @@ fn send(request: &host::HttpRequest, file: &File) -> Result<Value, String> {
         format!("Check the upload grants, run-local file and 5,000,000-byte limit; {UNCERTAIN}")
     })?;
     if reply.status != 201 {
-        return Err(operations::status_error(reply.status, true));
+        return Err(operations::status_error(&reply, true));
     }
     let invalid = || format!("Invalid media receipt (HTTP 201); {UNCERTAIN}");
     let row = serde_json::from_slice(&reply.body).map_err(|_| invalid())?;

@@ -1,6 +1,6 @@
 # WordPress for Wormation
 
-WordPress 0.3.2 provides **WordPress** (`wordpress.content`) and **WordPress
+WordPress 0.3.3 provides **WordPress** (`wordpress.content`) and **WordPress
 Upload Media** (`wordpress.upload`). Use Wormation 0.62.0 or later across the
 CLI, server, editor and workers, with plugin protocol 0.3.0 active.
 Check the bundle against the GitHub release digest. On the standard HTTPS
@@ -17,6 +17,21 @@ authentication. Select that **Connection** on each node. All reads, lookups,
 writes and uploads use its URL, including the port and site path.
 Use the site's canonical hostname, including `www` when required. The
 worker does not follow redirects.
+
+### Troubleshoot HTTP 403
+
+Browser sign-in uses a session cookie. For Basic authentication, enter a
+WordPress **Application Password** from the user's profile. A normal
+interactive login does not verify REST access.
+
+- **HTML access denial:** Check the web server, firewall and security plugin
+  logs for the request time, method and `/wp-json/` route. A site can block
+  the request before WordPress checks the account.
+- **WordPress denied this operation:** Check the account's permissions for
+  the specific resource. Verify that the server forwards the `Authorization`
+  header if WordPress does not recognize the connection.
+- **Access denied** without a more specific cause: check both REST API
+  restrictions and account permissions before changing the user's role.
 
 To try `smoke.json`, create an application-password credential named
 `WordPress smoke account`, import the flow and confirm its connection.
@@ -142,7 +157,7 @@ The [WordPress icon](assets/wordpress.svg) uses the [Simple Icons WordPress
 path](https://github.com/simple-icons/simple-icons/blob/develop/icons/wordpress.svg).
 
 Keep the old version, credentials and grants enabled for pinned flows and
-queued runs. Install and approve 0.3.2 alongside the previous version. **All operations now
+queued runs. Install and approve 0.3.3 alongside the previous version. **All operations now
 require a connection.** Keep anonymous workflows pinned to 0.2.0 until you
 can provide one. In a draft select the new version, verify the site on the
 new credential and remove any legacy `siteOrigin` from the configuration.
