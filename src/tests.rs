@@ -464,6 +464,7 @@ fn validate_exported_forms_and_pairs() {
     let descriptors = WordPress::descriptors();
     assert_eq!(descriptors.len(), 2);
     for desc in descriptors {
+        assert_eq!(desc.icon, "plugin:wordpress");
         assert!(desc.config_schema.len() <= 32768 && !desc.automatic_retry);
         let schema: Value = serde_json::from_str(&desc.config_schema).unwrap();
         assert!(!desc.config_schema.contains("siteOrigin"));

@@ -13,6 +13,7 @@ mod upload;
 
 const KIND: &str = "wordpress.content";
 const UPLOAD: &str = "wordpress.upload";
+const ICON: &str = "plugin:wordpress";
 // Leave room to return a warning before the default 30 s worker deadline.
 const WRITE_TIMEOUT_MS: u32 = 29_000;
 const MAX_REPLY_BYTES: usize = 2 * 1024 * 1024;
@@ -64,7 +65,7 @@ impl api::exports::wormation::node::node::Guest for WordPress {
                 category: "Integrations".into(),
                 description: "Manage posts, pages, media and users. Find categories and tags."
                     .into(),
-                icon: "newspaper".into(),
+                icon: ICON.into(),
                 inputs: vec!["main".into()],
                 outputs: vec!["main".into()],
                 dynamic_outputs: false,
@@ -77,7 +78,7 @@ impl api::exports::wormation::node::node::Guest for WordPress {
                 display_name: "WordPress Upload Media".into(),
                 category: "Integrations".into(),
                 description: "Upload a file from this run to the WordPress media library.".into(),
-                icon: "newspaper".into(),
+                icon: ICON.into(),
                 inputs: vec!["main".into()],
                 outputs: vec!["main".into()],
                 dynamic_outputs: false,

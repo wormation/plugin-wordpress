@@ -1,6 +1,6 @@
 # WordPress for Wormation
 
-WordPress 0.3.0 provides **WordPress** (`wordpress.content`) and **WordPress
+WordPress 0.3.1 provides **WordPress** (`wordpress.content`) and **WordPress
 Upload Media** (`wordpress.upload`). Use Wormation 0.62.0 or later across the
 CLI, server, editor and workers, with plugin protocol 0.3.0 active.
 Check the bundle against the GitHub release digest. Approve the
@@ -122,10 +122,14 @@ warning. The worker deadline covers the entire invocation, so later items
 can have less time. If the worker interrupts a run or an acknowledgement
 is lost, check WordPress before repeating a write. Automatic retries are disabled.
 
-## Upgrade to 0.3.0
+## Upgrade to 0.3.x
+
+Version 0.3.1 adds the WordPress mark to the package and both nodes.
+The [WordPress icon](assets/wordpress.svg) uses the [Simple Icons WordPress
+path](https://github.com/simple-icons/simple-icons/blob/develop/icons/wordpress.svg).
 
 Keep the old version, credentials and grants enabled for pinned flows and
-queued runs. Install and approve 0.3.0 alongside 0.2.0. **All operations now
+queued runs. Install and approve 0.3.1 alongside the previous version. **All operations now
 require a connection.** Keep anonymous workflows pinned to 0.2.0 until you
 can provide one. In a draft select the new version, verify the site on the
 new credential and remove any legacy `siteOrigin` from the configuration.

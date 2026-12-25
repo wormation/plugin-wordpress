@@ -1,9 +1,12 @@
 id = "wordpress"
-version = "0.3.0"
+version = "0.3.1"
 kinds = ["wordpress.content", "wordpress.upload"]
 tenant_hosts = true
-icon = "newspaper"
+icon = "plugin:wordpress"
 protocol = "0.3.0"
+
+[icons]
+wordpress = "assets/wordpress.svg"
 
 [execution."wordpress.content"]
 automatic_retry = false

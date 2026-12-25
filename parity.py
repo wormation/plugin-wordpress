@@ -92,13 +92,18 @@ def save_draft(call, flow_id, kind, config, mapping):
 
 def install(api, call, bundle, marketplace=False):
     p = api.install(call, bundle, "wormation/plugin-wordpress" if marketplace else None)
-    component = base64.b64decode(json.loads(bundle.read_bytes())["component"])
+    packed = json.loads(bundle.read_bytes())
+    manifest = packed["manifest"]
+    assert manifest["icon"] == "plugin:wordpress"
+    assert manifest["icons"]["wordpress"].startswith("<svg")
+    version = manifest["version"]
+    component = base64.b64decode(packed["component"])
     assert component == Path("plugin.wasm").read_bytes()
     digest = hashlib.sha256(component).hexdigest()
-    kinds = {name: f"tenantpkg.wordpress.wordpress.{name}@0.3.0:{digest}" for name in ("content", "upload")}
+    kinds = {name: f"tenantpkg.wordpress.wordpress.{name}@{version}:{digest}" for name in ("content", "upload")}
     assert set(p["kinds"]) == set(kinds.values())
     recipes = {r["strategy"]: r["id"] for r in p["credentialRequests"]}
-    activation = dict(package="wordpress", version="0.3.0", enabled=True,
+    activation = dict(package="wordpress", version=version, enabled=True,
                       hosts=[urlsplit(ORIGIN).netloc, "192.168.10.20"], approvedTypes=list(recipes.values()),
                       installation=p["installation"], acknowledgeUnsigned=True)
     grants = {(op["kind"], op["operation"]) for op in p["operations"]}
@@ -108,6 +113,10 @@ def install(api, call, bundle, marketplace=False):
         call("PluginService/SetPluginActivation", **activation, operations=[
             dict(op, approved=True) for op in p["operations"] if op["operation"] != exclude])
     activate()
+    installed = next(item for item in call("PluginService/ListPlugins")["plugins"]
+                     if item["installation"] == p["installation"])
+    nodes = {item["type"]: item for item in call("FlowService/ListNodeTypes")["types"]}
+    assert all(nodes[name]["customIcon"] == installed["customIcon"] for name in kinds.values())
     return kinds, recipes, activation, activate
 
 
