@@ -1,19 +1,25 @@
 id = "wordpress"
-version = "0.2.0"
-kinds = ["wordpress.content"]
+version = "0.3.0"
+kinds = ["wordpress.content", "wordpress.upload"]
 tenant_hosts = true
 icon = "newspaper"
 protocol = "0.3.0"
 
 [execution."wordpress.content"]
 automatic_retry = false
-requires = ["expressions", "batch", "http", "paged-reads", "extended-pages", "random-hex"]
+requires = ["expressions", "batch", "http", "paged-reads", "extended-pages", "random-hex",
+    "dependent-choices", "choices:postId", "choices:pageId", "choices:userId", "choices:authorId",
+    "choices:categoryId", "choices:tagId", "choices:mediaId", "choices:featuredMediaId"]
+
+[execution."wordpress.upload"]
+automatic_retry = false
+requires = ["expressions", "binary-upload", "binary-upload-form-data"]
 
 [[credential_types]]
 id = "basic"
 label = "WordPress application password"
 expose = true
-service_url = { label = "WordPress site URL", placeholder = "https://example.org/blog", path = true }
+service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true }
 fields = [{ name = "user", label = "Username", secret = false }, { name = "password", label = "Application password", secret = true }]
 auth = { kind = "basic", username = "user", password = "password" }
 
@@ -21,16 +27,16 @@ auth = { kind = "basic", username = "user", password = "password" }
 id = "bearer"
 label = "WordPress bearer token"
 expose = true
-service_url = { label = "WordPress site URL", placeholder = "https://example.org/blog", path = true }
+service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true }
 fields = [{ name = "token", label = "Token", secret = true }]
 auth = { kind = "bearer", token = "token" }
 
 [[credential_bindings]]
 type = "basic"
-kinds = ["wordpress.content"]
-required = false
+kinds = ["wordpress.content", "wordpress.upload"]
+required = true
 
 [[credential_bindings]]
 type = "bearer"
-kinds = ["wordpress.content"]
-required = false
+kinds = ["wordpress.content", "wordpress.upload"]
+required = true

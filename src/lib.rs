@@ -9,8 +9,12 @@ use wormation_plugin_sdk::guest_v3::{self as api, *};
 
 mod operations;
 mod schema;
+mod upload;
 
 const KIND: &str = "wordpress.content";
+const UPLOAD: &str = "wordpress.upload";
+// Leave room to return a warning before the default 30 s worker deadline.
+const WRITE_TIMEOUT_MS: u32 = 29_000;
 const MAX_REPLY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT_ITEMS: usize = 100_000;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -53,27 +57,54 @@ struct WordPress;
 
 impl api::exports::wormation::node::node::Guest for WordPress {
     fn descriptors() -> Vec<Descriptor> {
-        vec![Descriptor{kind:KIND.into(),display_name:"WordPress".into(),category:"Integrations".into(),
-            description:"Read, create and update WordPress posts, pages and users. Find categories and tags.".into(),
-            icon:"newspaper".into(),inputs:vec!["main".into()],outputs:vec!["main".into()],
-            dynamic_outputs:false,automatic_retry:false,requires:vec![Capability::Batch,Capability::Http,Capability::Expressions],
-            config_schema:schema::fields().to_string()}]
+        vec![
+            Descriptor {
+                kind: KIND.into(),
+                display_name: "WordPress".into(),
+                category: "Integrations".into(),
+                description: "Manage posts, pages, media and users. Find categories and tags."
+                    .into(),
+                icon: "newspaper".into(),
+                inputs: vec!["main".into()],
+                outputs: vec!["main".into()],
+                dynamic_outputs: false,
+                automatic_retry: false,
+                requires: vec![Capability::Batch, Capability::Http, Capability::Expressions],
+                config_schema: schema::fields().to_string(),
+            },
+            Descriptor {
+                kind: UPLOAD.into(),
+                display_name: "WordPress Upload Media".into(),
+                category: "Integrations".into(),
+                description: "Upload a file from this run to the WordPress media library.".into(),
+                icon: "newspaper".into(),
+                inputs: vec!["main".into()],
+                outputs: vec!["main".into()],
+                dynamic_outputs: false,
+                automatic_retry: false,
+                requires: vec![Capability::BinaryUpload, Capability::Expressions],
+                config_schema: schema::upload().to_string(),
+            },
+        ]
     }
     fn output_ports(_: String, _: String) -> Vec<String> {
         vec!["main".into()]
     }
     fn execute(kind: String, ctx: Context) -> Result<NodeResult, NodeError> {
-        if kind != KIND || ctx.resumed {
+        if !matches!(kind.as_str(), KIND | UPLOAD) || ctx.resumed {
             return Err(NodeError::Config(
                 "Expected a fresh WordPress invocation".into(),
             ));
         }
-        let batch = ctx
-            .batch
-            .ok_or_else(|| NodeError::Config("Expected a batch window".into()))?;
         let config: Value = serde_json::from_str(&ctx.config)
             .map_err(|_| NodeError::Config("Invalid configuration".into()))?;
         let base = site(&config).map_err(NodeError::Config)?;
+        if kind == UPLOAD {
+            return upload::execute(&base, ctx);
+        }
+        let batch = ctx
+            .batch
+            .ok_or_else(|| NodeError::Config("Expected a batch window".into()))?;
         let name = config
             .get("operation")
             .map_or(Some("find"), Value::as_str)
@@ -132,11 +163,22 @@ api::export_v3!(WordPress with_types_in api);
 mod tests;
 
 fn site(config: &Value) -> Result<Url, String> {
-    let raw = config["siteOrigin"]
+    let auth = &config["credential"];
+    let raw = auth["url"]
         .as_str()
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('/');
+        .filter(|_| matches!(auth["type"].as_str(), Some("basic" | "bearer")))
+        .ok_or("Select a WordPress connection with an HTTPS site URL")?;
+    // A copied 0.2.0 draft may still carry a site. Never use it as a destination.
+    literal(config, "siteOrigin")?;
+    if let Some(old) = config.get("siteOrigin") {
+        let old = old
+            .as_str()
+            .ok_or("Remove the old siteOrigin setting")?
+            .trim();
+        if !old.is_empty() && old.strip_suffix('/').unwrap_or(old) != raw {
+            return Err("The connection differs from the old WordPress site. Verify the site before removing siteOrigin.".into());
+        }
+    }
     let site = Url::parse(raw).map_err(|_| "Invalid WordPress site URL")?;
     if site.scheme() != "https"
         || !site.username().is_empty()
@@ -149,25 +191,41 @@ fn site(config: &Value) -> Result<Url, String> {
     {
         return Err("Use a canonical HTTPS WordPress site URL".into());
     }
-    let auth = &config["credential"];
-    if !(auth.is_null()
-        || auth == ""
-        || (matches!(auth["type"].as_str(), Some("basic" | "bearer")) && auth["url"] == raw))
-    {
-        return Err("Select a credential matching the WordPress site URL".into());
-    }
     Ok(site)
 }
 
+fn concrete_mime(value: &str) -> bool {
+    !value.contains(['*', ',', ';'])
+        && !value.contains(char::is_control)
+        && value.parse::<mime::Mime>().is_ok()
+}
+
+fn literal(config: &Value, key: &str) -> Result<(), String> {
+    if config["$expressions"].get(key).is_some() {
+        return Err(format!("Use a literal {key}"));
+    }
+    Ok(())
+}
+
 fn render(key: &str, source: &Source) -> Result<Value, String> {
-    serde_json::from_str(&host::render(key, source)?).map_err(|_| format!("Invalid {key}"))
+    let raw = host::render(key, source).map_err(|_| format!("Check the expression for {key}"))?;
+    serde_json::from_str(&raw).map_err(|_| format!("Invalid {key}"))
 }
 
 fn positive(key: &str, source: &Source) -> Result<u64, String> {
     let value = render(key, source)?;
+    positive_id(key, &value)
+}
+
+fn positive_id(key: &str, value: &Value) -> Result<u64, String> {
     value
         .as_u64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
+        .or_else(|| {
+            let s = value.as_str()?.trim();
+            s.bytes()
+                .all(|c| c.is_ascii_digit())
+                .then(|| s.parse().ok())?
+        })
         .filter(|v| *v > 0)
         .ok_or_else(|| format!("invalid {key}"))
 }

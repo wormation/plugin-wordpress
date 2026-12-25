@@ -4,8 +4,13 @@
   "flows": [
     {
       "key": "de03fd51-24ae-4aeb-a682-40539c14d530",
-      "name": "WordPress · public posts",
-      "credentials": [],
+      "name": "WordPress · list posts",
+      "credentials": [
+        {
+          "type": "plugin:a6434f164c4e7c24b011f406469e5330e3b7b488079714ed7151e8fab3e331ca",
+          "name": "WordPress smoke account"
+        }
+      ],
       "settings": {
         "tags": [
           "node-smoke-test"
@@ -34,14 +39,15 @@
           },
           {
             "id": "read",
-            "type": "tenantpkg.wordpress.wordpress.content@0.2.0:a73865b456f3e03c31be615c007c8c05e46e7d950fdde18c174958e352eda89e",
+            "type": "tenantpkg.wordpress.wordpress.content@0.3.0:fd046bbbb968200661ba776380f0ad36e96290821330d6947ecfc43c50b8fb87",
             "position": {
               "x": 270,
               "y": 0
             },
             "config": {
+              "resource": "posts",
               "operation": "find",
-              "siteOrigin": "https://blog.example.org:9443"
+              "credential": "rustmation:credential:0"
             }
           },
           {

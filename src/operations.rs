@@ -1,20 +1,46 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Resource {
+pub(super) enum Resource {
     Posts,
     Pages,
     Users,
     Categories,
     Tags,
+    Media,
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Action {
+pub(super) enum Action {
     List,
     Get,
     Create,
     Update,
 }
+
+pub(super) const ACTIONS: &[(&str, &str, Resource, Action)] = {
+    use Action::*;
+    use Resource::*;
+    &[
+        ("find", "Get all posts", Posts, List),
+        ("get", "Get post", Posts, Get),
+        ("createPost", "Create post", Posts, Create),
+        ("updatePost", "Update post", Posts, Update),
+        ("findPages", "Get all pages", Pages, List),
+        ("getPage", "Get page", Pages, Get),
+        ("createPage", "Create page", Pages, Create),
+        ("updatePage", "Update page", Pages, Update),
+        ("findUsers", "Get all users", Users, List),
+        ("getUser", "Get user", Users, Get),
+        ("createUser", "Create user", Users, Create),
+        ("updateUser", "Update user", Users, Update),
+        ("findCategories", "Find categories", Categories, List),
+        ("findTags", "Find tags", Tags, List),
+        ("findMedia", "Find media", Media, List),
+        ("getMedia", "Get media", Media, Get),
+        ("updateMedia", "Update media", Media, Update),
+    ]
+};
+pub(super) const MEDIA_FIELDS: &str = "id,title,alt_text,mime_type,source_url";
 
 pub(super) struct Plan<'a> {
     name: &'a str,
@@ -23,6 +49,7 @@ pub(super) struct Plan<'a> {
     action: Action,
     all: bool,
     grouped: bool,
+    metadata: bool,
     size: u64,
 }
 
@@ -32,36 +59,95 @@ pub(super) const UNCERTAIN: &str = "write may have succeeded; check WordPress be
 const INVALID: &str = "invalid WordPress response";
 
 impl Resource {
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::Posts => "posts",
             Self::Pages => "pages",
             Self::Users => "users",
             Self::Categories => "categories",
             Self::Tags => "tags",
+            Self::Media => "media",
         }
     }
-    fn fields(self, write: bool) -> &'static str {
+    fn fields(self, write: bool, metadata: bool) -> &'static str {
         match self {
             Self::Users => "id,name,slug,link",
             Self::Categories | Self::Tags => "id,name,slug",
+            Self::Media => MEDIA_FIELDS,
             _ if write => "id,link,status,slug",
+            Self::Posts if metadata => {
+                "id,link,title,content,slug,status,modified,modified_gmt,author,featured_media,categories,tags"
+            }
+            Self::Pages if metadata => {
+                "id,link,title,content,slug,status,modified,modified_gmt,author,featured_media"
+            }
             _ => "id,link,title,content",
         }
     }
-    fn project(self, row: Value, write: bool, expected: Option<u64>) -> Result<Value, String> {
+    pub(super) fn project(
+        self,
+        row: Value,
+        write: bool,
+        expected: Option<u64>,
+        metadata: bool,
+    ) -> Result<Value, String> {
         let id = row["id"]
             .as_u64()
             .filter(|v| *v > 0 && expected.is_none_or(|e| e == *v))
             .ok_or(INVALID)?;
         let string = |key: &str| row[key].as_str().ok_or(INVALID);
+        if self == Self::Media {
+            let source = string("source_url")?;
+            let url = Url::parse(source).map_err(|_| INVALID)?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || source.contains(char::is_control)
+                || !concrete_mime(string("mime_type")?)
+            {
+                return Err(INVALID.into());
+            }
+            return Ok(
+                json!({"id":id,"title":plain_text(row["title"]["rendered"].as_str().ok_or(INVALID)?),
+                "alt_text":string("alt_text")?,"mime_type":string("mime_type")?,"source_url":source}),
+            );
+        }
         if matches!(self, Self::Categories | Self::Tags) {
             return Ok(json!({"id":id,"name":plain_text(string("name")?),"slug":string("slug")?}));
         }
         if !write && self != Self::Users {
-            return serde_json::from_value::<Post>(row)
+            let mut extra = json!({});
+            if metadata {
+                for key in ["slug", "status", "modified", "modified_gmt"] {
+                    let value = string(key)?;
+                    if key.starts_with("modified") && timestamp(value).is_err()
+                        || key == "status" && value.trim().is_empty()
+                    {
+                        return Err(INVALID.into());
+                    }
+                    extra[key] = json!(value);
+                }
+                for key in ["author", "featured_media"] {
+                    extra[key] = json!(row[key].as_u64().ok_or(INVALID)?);
+                }
+                if self == Self::Posts {
+                    for key in ["categories", "tags"] {
+                        if !row[key].as_array().is_some_and(|ids| {
+                            ids.iter().all(|id| id.as_u64().is_some_and(|n| n > 0))
+                        }) {
+                            return Err(INVALID.into());
+                        }
+                        extra[key] = row[key].clone();
+                    }
+                }
+            }
+            let mut item = serde_json::from_value::<Post>(row)
                 .map_err(|_| INVALID)?
-                .into_item();
+                .into_item()?;
+            item.as_object_mut()
+                .unwrap()
+                .append(extra.as_object_mut().unwrap());
+            return Ok(item);
         }
         let link = string("link")?;
         let url = Url::parse(link).map_err(|_| INVALID)?;
@@ -86,32 +172,58 @@ impl Resource {
 }
 
 fn setting<'a>(config: &'a Value, key: &str, default: &'a str) -> Result<&'a str, String> {
+    literal(config, key)?;
     config.get(key).map_or(Ok(default), |v| {
         v.as_str().ok_or_else(|| format!("invalid {key}"))
     })
+}
+
+fn flag(config: &Value, key: &str) -> Result<bool, String> {
+    literal(config, key)?;
+    config
+        .get(key)
+        .map_or(Some(false), Value::as_bool)
+        .ok_or_else(|| format!("{key} must be a boolean"))
+}
+
+// WordPress accepts a local date-time or a timestamp with an explicit offset.
+// Comparing a mixture of the two would require guessing the site's timezone.
+fn timestamp(value: &str) -> Result<(bool, chrono::NaiveDateTime), String> {
+    let invalid = "Use an ISO 8601 date-time such as 2026-01-31T12:00:00";
+    if value.len() < 19
+        || !value
+            .bytes()
+            .zip(b"0000-00-00T00:00:00")
+            .all(|(byte, expected)| {
+                if *expected == b'0' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == *expected
+                }
+            })
+    {
+        return Err(invalid.into());
+    }
+    if let Ok(date) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Ok((true, date.naive_utc()));
+    }
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .map(|date| (false, date))
+        .map_err(|_| invalid.into())
 }
 
 impl<'a> Plan<'a> {
     pub(super) fn new(name: &'a str, config: &'a Value, total: u32) -> Result<Self, String> {
         use Action::*;
         use Resource::*;
-        let (resource, action) = match name {
-            "find" => (Posts, List),
-            "get" => (Posts, Get),
-            "findPages" => (Pages, List),
-            "findUsers" => (Users, List),
-            "findTags" => (Tags, List),
-            "findCategories" => (Categories, List),
-            "getPage" => (Pages, Get),
-            "getUser" => (Users, Get),
-            "createPost" => (Posts, Create),
-            "updatePost" => (Posts, Update),
-            "createPage" => (Pages, Create),
-            "updatePage" => (Pages, Update),
-            "createUser" => (Users, Create),
-            "updateUser" => (Users, Update),
-            _ => return Err("select a WordPress operation".into()),
-        };
+        literal(config, "operation")?;
+        let &(_, _, resource, action) = ACTIONS
+            .iter()
+            .find(|entry| entry.0 == name)
+            .ok_or("select a WordPress operation")?;
+        if setting(config, "resource", "posts")? != resource.path() {
+            return Err("select a valid operation for this resource".into());
+        }
         let mut plan = Self {
             name,
             config,
@@ -119,12 +231,14 @@ impl<'a> Plan<'a> {
             action,
             all: false,
             grouped: false,
+            metadata: matches!(resource, Posts | Pages)
+                && matches!(action, List | Get)
+                && flag(config, "includeMetadata")?,
             size: 10,
         };
         if action == List {
-            if let Some(value) = config.get("groupedPage") {
-                plan.grouped = value.as_bool().ok_or("Grouped page must be a boolean")?;
-            }
+            plan.grouped = flag(config, "groupedPage")?;
+            literal(config, "pageSize")?;
             if !matches!(resource, Tags | Categories) {
                 plan.all = match setting(config, "pagination", "one")? {
                     "one" => false,
@@ -139,7 +253,11 @@ impl<'a> Plan<'a> {
                     .ok_or("page size must be an integer from 1 to 25")?;
             }
         }
-        if matches!(action, Get | Update) && setting(config, plan.id_key(), "")?.trim().is_empty() {
+        if matches!(action, Get | Update)
+            && config[plan.id_key()]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
             return Err(format!("enter {}", plan.id_key()));
         }
         if plan.all && total > 10 {
@@ -156,10 +274,12 @@ impl<'a> Plan<'a> {
                 ) {
                     return Err("unsupported WordPress role".into());
                 }
-            } else if !matches!(
-                setting(config, "status", "default")?,
-                "default" | "draft" | "pending" | "private" | "publish"
-            ) {
+            } else if resource != Media
+                && !matches!(
+                    setting(config, "status", "default")?,
+                    "default" | "draft" | "pending" | "private" | "publish"
+                )
+            {
                 return Err("unsupported WordPress status".into());
             }
         }
@@ -172,6 +292,7 @@ impl<'a> Plan<'a> {
         match self.resource {
             Resource::Users => "userId",
             Resource::Pages => "pageId",
+            Resource::Media => "mediaId",
             _ => "postId",
         }
     }
@@ -186,10 +307,32 @@ impl<'a> Plan<'a> {
         }
     }
 
+    fn optional_id(&self, key: &str, scope: &Source) -> Result<Option<u64>, String> {
+        if self.config.get(key).is_none() {
+            return Ok(None);
+        }
+        let value = render(key, scope)?;
+        if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return Ok(None);
+        }
+        positive_id(key, &value).map(Some)
+    }
+
     fn body(&self, scope: &Source) -> Result<Value, String> {
         let mut body = json!({});
         let create = self.action == Action::Create;
-        if self.resource == Resource::Users {
+        if self.resource == Resource::Media {
+            for (key, field) in [
+                ("title", "title"),
+                ("altText", "alt_text"),
+                ("caption", "caption"),
+            ] {
+                let value = self.text(key, scope)?;
+                if !value.trim().is_empty() {
+                    body[field] = json!(value);
+                }
+            }
+        } else if self.resource == Resource::Users {
             for (key, field) in [
                 ("username", "username"),
                 ("email", "email"),
@@ -236,20 +379,41 @@ impl<'a> Plan<'a> {
             if create || status != "default" {
                 body["status"] = json!(if status == "default" { "draft" } else { status });
             }
+            for (key, field) in [
+                ("authorId", "author"),
+                ("featuredMediaId", "featured_media"),
+            ] {
+                if let Some(id) = self.optional_id(key, scope)? {
+                    body[field] = json!(id);
+                }
+            }
             if self.resource == Resource::Posts {
-                for (key, field) in [("categoryIds", "categories"), ("tagIds", "tags")] {
+                for (mode, single, key, field) in [
+                    ("categoryMode", "categoryId", "categoryIds", "categories"),
+                    ("tagMode", "tagId", "tagIds", "tags"),
+                ] {
+                    match setting(self.config, mode, "array")? {
+                        "single" => {
+                            if let Some(id) = self.optional_id(single, scope)? {
+                                body[field] = json!([id]);
+                            }
+                            continue;
+                        }
+                        "array" => (),
+                        _ => return Err(format!("invalid {mode}")),
+                    }
                     let Some(raw) = self.config.get(key) else {
                         continue;
                     };
-                    let ids = match raw {
+                    if raw.is_null() {
+                        continue;
+                    }
+                    let ids = match render(key, scope)? {
                         Value::String(s) if s.trim().is_empty() => continue,
-                        Value::String(s) if s.contains("{{") => {
-                            render(key, scope).map_err(|_| format!("invalid {key}"))?
-                        }
                         Value::String(s) => {
-                            serde_json::from_str(s).map_err(|_| format!("invalid {key}"))?
+                            serde_json::from_str(&s).map_err(|_| format!("invalid {key}"))?
                         }
-                        _ => raw.clone(),
+                        ids => ids,
                     };
                     if !ids.as_array().is_some_and(|a| {
                         a.len() <= 100 && a.iter().all(|id| id.as_u64().is_some_and(|v| v > 0))
@@ -279,14 +443,12 @@ impl<'a> Plan<'a> {
             let key = self.id_key();
             let id = positive(key, scope)?;
             url.set_path(&format!("{path}/{id}"));
-            if self.name != "get" {
-                expected = Some(id);
-            }
+            expected = Some(id);
         } else {
             url.set_path(&path);
         }
         url.query_pairs_mut()
-            .append_pair("_fields", self.resource.fields(write));
+            .append_pair("_fields", self.resource.fields(write, self.metadata));
         if self.action == Action::List {
             return self.list(url, scope);
         }
@@ -302,14 +464,17 @@ impl<'a> Plan<'a> {
         } else {
             None
         };
-        let (body, _) = send(url, payload)?;
-        let result = self.resource.project(body, write, expected).map_err(|e| {
-            if write {
-                format!("{e}; {UNCERTAIN}")
-            } else {
-                e
-            }
-        })?;
+        let (body, _, status) = send(url, payload)?;
+        let result = self
+            .resource
+            .project(body, write, expected, self.metadata)
+            .map_err(|e| {
+                if write {
+                    format!("{e} (HTTP {status}); {UNCERTAIN}")
+                } else {
+                    e
+                }
+            })?;
         if password.is_some_and(|secret| result.to_string().contains(&secret)) {
             return Err(UNCERTAIN.into());
         }
@@ -335,6 +500,36 @@ impl<'a> Plan<'a> {
         if !search.trim().is_empty() {
             url.query_pairs_mut().append_pair("search", search.trim());
         }
+        if matches!(self.resource, Resource::Posts | Resource::Pages) {
+            let mut after = None;
+            let mut filtered = false;
+            for (key, param) in [
+                ("modifiedAfter", "modified_after"),
+                ("modifiedBefore", "modified_before"),
+            ] {
+                let text = self.text(key, scope)?;
+                let value = text.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                let (zoned, date) = timestamp(value)?;
+                if let Some((prior_zone, prior)) = after
+                    && (prior_zone != zoned || prior >= date)
+                {
+                    return Err(
+                        "Use ordered modification bounds, both local or both with offsets".into(),
+                    );
+                }
+                after = Some((zoned, date));
+                filtered = true;
+                url.query_pairs_mut().append_pair(param, value);
+            }
+            if filtered {
+                url.query_pairs_mut()
+                    .append_pair("orderby", "modified")
+                    .append_pair("order", "asc");
+            }
+        }
         // Stage this input until every page has been validated. Keep the
         // original grouped projection's byte ceiling in both output modes.
         let mut rows = Vec::new();
@@ -349,7 +544,7 @@ impl<'a> Plan<'a> {
                     .query_pairs_mut()
                     .append_pair("page", &page.to_string());
             }
-            let (body, headers) = send(request, None)?;
+            let (body, headers, _) = send(request, None)?;
             let total = page_count(&headers)?;
             let Value::Array(values) = body else {
                 return Err(INVALID.into());
@@ -372,7 +567,7 @@ impl<'a> Plan<'a> {
                 return Err("missing X-WP-TotalPages".into());
             }
             for value in values {
-                let row = self.resource.project(value, false, None)?;
+                let row = self.resource.project(value, false, None, self.metadata)?;
                 if self.all {
                     bytes += row.to_string().len() + usize::from(!rows.is_empty());
                     if bytes > MAX_REPLY_BYTES {
@@ -413,7 +608,7 @@ fn page_count(headers: &[(String, String)]) -> Result<Option<u64>, String> {
 
 type Headers = Vec<(String, String)>;
 
-fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers), String> {
+fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers, u16), String> {
     let write = body.is_some();
     let reply = host::http_fetch(&host::HttpRequest {
         url: url.into(),
@@ -424,28 +619,34 @@ fn send(url: Url, body: Option<Vec<u8>>) -> Result<(Value, Headers), String> {
             vec![]
         },
         body,
-        timeout_ms: 30000,
+        timeout_ms: if write { WRITE_TIMEOUT_MS } else { 30_000 },
         max_response_bytes: MAX_REPLY_BYTES as u32,
     })
-    .map_err(|e| {
+    .map_err(|_| {
         if write {
-            format!("{e}; {UNCERTAIN}")
+            UNCERTAIN
         } else {
-            e
+            "request failed; check the site, access and worker limits"
         }
     })?;
     if !(200..300).contains(&reply.status) {
-        let message = match reply.status {
-            401 => "authentication failed",
-            403 => "permission denied",
-            404 => "resource not found",
-            429 => "throttled",
-            500..=599 if write => UNCERTAIN,
-            _ => "request rejected",
-        };
-        return Err(format!("{message} (HTTP {})", reply.status));
+        return Err(status_error(reply.status, write));
     }
-    let value =
-        serde_json::from_slice(&reply.body).map_err(|_| if write { UNCERTAIN } else { INVALID })?;
-    Ok((value, reply.headers))
+    let value = serde_json::from_slice(&reply.body).map_err(|_| {
+        let message = if write { UNCERTAIN } else { INVALID };
+        format!("{message} (HTTP {})", reply.status)
+    })?;
+    Ok((value, reply.headers, reply.status))
+}
+
+pub(super) fn status_error(status: u16, write: bool) -> String {
+    let message = match status {
+        401 => "authentication failed; check the connection",
+        403 => "permission denied; check the WordPress role",
+        404 => "resource not found; check the site and ID",
+        429 => "throttled; reduce request volume",
+        200..=299 | 408 | 500..=599 if write => UNCERTAIN,
+        _ => "request rejected; check the input and site settings",
+    };
+    format!("{message} (HTTP {status})")
 }

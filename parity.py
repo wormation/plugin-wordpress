@@ -3,16 +3,19 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import time
+import editorial
 from urllib.parse import urlsplit, parse_qs
 from uuid import UUID
 
 ORIGIN = "https://blog.example.org:9443"
 SECRET = "wp-fixture-sentinel"
 BASIC = "Basic " + base64.b64encode(("author:" + SECRET).encode()).decode()
-NATIVE = "integration.wordpress"
+PICKERS = dict(postId="posts", pageId="pages", authorId="users", userId="users",
+               categoryId="categories", tagId="tags", mediaId="media", featuredMediaId="media")
 ITEM = {"id": 7, "title": "Café", "terms": [1, 2]}
 DOC = dict(title="{{ $json.title }}", content="<p>Ünicode</p>", slug="café")
 USER = dict(username="reader", email="reader@example.org")
@@ -21,18 +24,18 @@ LISTS = {"legacy": "posts", "find": "posts", "findPages": "pages", "findUsers": 
          "findCategories": "categories", "findTags": "tags"}
 POST = dict(id=7, link=ORIGIN + "/article", title="A title", content="Text")
 TERM = dict(id=7, name="A & B", slug="café")
-PUBLIC = dict(operation="find", siteOrigin=ORIGIN)
+POSTS = dict(resource="posts", operation="find")
 DIRECT = dict(keepOnlySet=True, assignments=[dict(name="postId", value="{{ $json.id }}")])
 GROUPED = dict(keepOnlySet=True, assignments=[
     dict(name="postId", value="{{ $json.posts[0].id }}"),
     dict(name="next", value="{{ $json.nextPage }}")])
 CASES = [
-    ("legacy", dict(search="a + b", page="2"), "", 1),
-    ("get", dict(postId="{{ $json.id }}"), "", 1),
+    ("legacy", dict(search="a + b", page="2"), "Basic", 1),
+    ("get", dict(postId="{{ $json.id }}"), "Basic", 1),
     ("find", PAGE, "Bearer", 100),
     ("createPost", dict(DOC, categoryIds="{{ $json.terms }}", tagIds="[3]"), "Basic", 1),
     ("updatePost", dict(postId="7", status="publish"), "Basic", 1),
-    ("findPages", PAGE, "", 2),
+    ("findPages", PAGE, "Basic", 2),
     ("getPage", dict(pageId="7"), "Bearer", 1),
     ("createPage", DOC, "Bearer", 1),
     ("updatePage", dict(pageId="7", title="Update"), "Basic", 1),
@@ -40,11 +43,11 @@ CASES = [
     ("getUser", dict(userId="7"), "Basic", 1),
     ("createUser", USER, "Basic", 1),
     ("updateUser", dict(userId="7", role="editor", firstName="Jane"), "Bearer", 1),
-    ("findCategories", dict(search="café"), "", 1),
+    ("findCategories", dict(search="café"), "Basic", 1),
     ("findTags", {}, "Bearer", 1),
     ("forbidden", dict(operation="updatePost", postId="7", status="publish"), "Bearer", 1),
-    ("bad-total", dict(PAGE, operation="findPages"), "", 1),
-    ("too-many", dict(PAGE, operation="find"), "", 1),
+    ("bad-total", dict(PAGE, operation="findPages"), "Basic", 1),
+    ("too-many", dict(PAGE, operation="find"), "Basic", 1),
     ("lost", dict(DOC, operation="createPost"), "Basic", 1),
     ("echo", dict(USER, operation="createUser"), "Basic", 1),
 ]
@@ -87,14 +90,40 @@ def save_draft(call, flow_id, kind, config, mapping):
     return reopened
 
 
+def install(api, call, bundle, marketplace=False):
+    p = api.install(call, bundle, "wormation/plugin-wordpress" if marketplace else None)
+    component = base64.b64decode(json.loads(bundle.read_bytes())["component"])
+    assert component == Path("plugin.wasm").read_bytes()
+    digest = hashlib.sha256(component).hexdigest()
+    kinds = {name: f"tenantpkg.wordpress.wordpress.{name}@0.3.0:{digest}" for name in ("content", "upload")}
+    assert set(p["kinds"]) == set(kinds.values())
+    recipes = {r["strategy"]: r["id"] for r in p["credentialRequests"]}
+    activation = dict(package="wordpress", version="0.3.0", enabled=True,
+                      hosts=[urlsplit(ORIGIN).netloc, "192.168.10.20"], approvedTypes=list(recipes.values()),
+                      installation=p["installation"], acknowledgeUnsigned=True)
+    grants = {(op["kind"], op["operation"]) for op in p["operations"]}
+    assert grants == ({(kinds["content"], "choices:" + key) for key in PICKERS}
+                      | {(kinds["upload"], op) for op in ("binary-upload", "binary-upload-form-data")})
+    def activate(exclude=""):
+        call("PluginService/SetPluginActivation", **activation, operations=[
+            dict(op, approved=True) for op in p["operations"] if op["operation"] != exclude])
+    activate()
+    return kinds, recipes, activation, activate
+
+
 def check(api, args):
     calls = []
     passwords = set()
     mode, auth = "legacy", ""
 
     def respond(method, path, headers, raw):
+        if mode == "editorial" and path == "/source":
+            assert method == "GET" and "Authorization" not in headers
+            return 200, editorial.respond.payload
         assert headers["x-fixture-origin"] == ORIGIN
         assert headers.get("Authorization") == {"": None, "Basic": BASIC, "Bearer": "Bearer " + SECRET}[auth]
+        if mode == "editorial":
+            return editorial.respond(method, path, headers, raw, calls)
         url = urlsplit(path)
         params = parse_qs(url.query)
         assert url.path.startswith(("/blog" if mode == "subdir" else "") + "/wp-json/wp/v2/")
@@ -105,7 +134,7 @@ def check(api, args):
             assert UUID(password[:32]).version == UUID(password[32:]).version == 4
             passwords.add(password)
         calls.append((method, path, body))
-        if mode == "timeout":
+        if mode in ("timeout", "write-timeout"):
             time.sleep(32)
         if mode == "lost":
             return None, {}
@@ -141,53 +170,54 @@ def check(api, args):
         pages = {"find": 100, "too-many": 101, "bad-total": "invalid"}.get(mode, 2)
         return 200, [row], {"X-WP-TotalPages": str(pages)}
 
-    if args.migration:
-        with api.tenant(respond) as call:
-            assert api.native_resume(call, NATIVE, dict(siteOrigin=ORIGIN), [ITEM])[0]["nextPage"] == 2
     with api.tenant(respond) as call:
         if args.previous:
             assert hashlib.sha256(args.previous.read_bytes()).hexdigest() == (
-                "305f935cded2db171185c98ed00ced210421a44a54b1a53454a1e0ba963646df")
+                "8a7ee6d0c219d1bd616bbb3ed28bb6ae5c106eb0b602f4662c479bdbbd7f53e7")
             old_plugin = api.install(call, args.previous)
             old_kind, = old_plugin["kinds"]
-            call("PluginService/SetPluginActivation", package="wordpress", version="0.1.0",
-                 installation=old_plugin["installation"], enabled=True, acknowledgeUnsigned=True,
-                 hosts=[urlsplit(ORIGIN).netloc])
+            old_recipes = {r["strategy"]: r["id"] for r in old_plugin["credentialRequests"]}
+            call("PluginService/SetPluginActivation", package="wordpress", version="0.2.0",
+                  installation=old_plugin["installation"], enabled=True, acknowledgeUnsigned=True,
+                 hosts=[urlsplit(ORIGIN).netloc], approvedTypes=list(old_recipes.values()))
             old_id = call("FlowService/CreateFlow", name="WordPress upgrade")["flow"]["id"]
-            original = save_draft(call, old_id, old_kind, PUBLIC, GROUPED)
+            original = save_draft(call, old_id, old_kind, dict(operation="find",siteOrigin=ORIGIN,groupedPage=True), GROUPED)
             call("VersionService/PublishFlow", flowId=old_id, expectedDraftVersion=original["draftVersion"],
                  expectedPublishedVersion=original.get("publishedVersion", "0"))
             mode = "draft"
             run_draft(call, original, [{"postId": 7, "next": 2}])
             assert len(calls) == 1
             calls.clear()
-        p = api.install(call, args.bundle, "wormation/plugin-wordpress" if args.marketplace else None)
-        kind, = p["kinds"]
-        component = base64.b64decode(json.loads(args.bundle.read_bytes())["component"])
-        version = "0.1.0" if args.migration else "0.2.0"
-        assert kind == f"tenantpkg.wordpress.wordpress.content@{version}:{hashlib.sha256(component).hexdigest()}"
-        recipes = {r["strategy"]: r["id"] for r in p["credentialRequests"]}
-        activation = dict(package="wordpress", version=p["version"], enabled=True,
-                          hosts=[urlsplit(ORIGIN).netloc], approvedTypes=list(recipes.values()),
-                          installation=p["installation"], acknowledgeUnsigned=True)
-        call("PluginService/SetPluginActivation", **activation)
+        kinds, recipes, activation, activate = install(api, call, args.bundle, args.marketplace)
+        kind = kinds["content"]
+        def create(name, recipe, fields):
+            return call("CredentialService/CreateCredential", name=name, type=recipe, fields=fields)["credential"]["id"]
+
+        smoke_account = "WordPress smoke account"
+        accounts = {}
+        for strategy in recipes:
+            new = dict(origin=ORIGIN, user="author", password=SECRET) if strategy == "Basic" else dict(origin=ORIGIN, token=SECRET)
+            label = smoke_account if strategy == "Basic" else "New bearer"
+            accounts[strategy] = [(old_kind, create("Old "+strategy, old_recipes[strategy], new)),
+                                  (kind, create(label, recipes[strategy], new))]
+        posts = dict(POSTS, credential=accounts["Basic"][1][1])
         smoke = {"format": 1, "variables": {}, "flows": [{
-            "key": "de03fd51-24ae-4aeb-a682-40539c14d530", "name": "WordPress · public posts",
-            "credentials": [], "settings": {"tags": ["node-smoke-test"]},
+            "key": "de03fd51-24ae-4aeb-a682-40539c14d530", "name": "WordPress · list posts",
+            "credentials": [dict(type=recipes["Basic"], name=smoke_account)], "settings": {"tags": ["node-smoke-test"]},
             "definition": {"edges": [{"from": "start", "to": "read"}], "nodes": [
                 {"id": "start", "type": "trigger.start", "position": {"x": 0, "y": 0}, "config": {}},
                 {"id": "read", "type": kind, "position": {"x": 270, "y": 0},
-                 "config": PUBLIC},
+                 "config": dict(POSTS, credential="rustmation:credential:0")},
             ]}}]}
-        if not args.migration:
-            definition = smoke["flows"][0]["definition"]
-            definition["edges"].append({"from": "read", "to": "out"})
-            definition["nodes"].append(dict(id="out", type="core.set", position=dict(x=540, y=0), config=DIRECT))
-            if not args.export_smoke:
-                assert json.loads(Path("smoke.json").read_text()) == smoke
+        definition = smoke["flows"][0]["definition"]
+        definition["edges"].append({"from": "read", "to": "out"})
+        definition["nodes"].append(dict(id="out", type="core.set", position=dict(x=540, y=0), config=DIRECT))
+        if not args.export_smoke:
+            assert json.loads(Path("smoke.json").read_text()) == smoke
         flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(smoke))["flowIds"]
-        if not args.migration:
-            mode = "draft"
+        def verify_drafts():
+            nonlocal mode, auth
+            mode, auth = "draft", "Basic"
             run_draft(call, call("FlowService/GetFlow", id=flow_id)["flow"], [{"postId": 7}])
             assert len(calls) == 1
             for fields, mapping, expected, count in [
@@ -196,7 +226,7 @@ def check(api, args):
                 (dict(search="none"), DIRECT, [], 1),
             ]:
                 calls.clear()
-                draft = save_draft(call, flow_id, kind, dict(PUBLIC, **fields), mapping)
+                draft = save_draft(call, flow_id, kind, dict(posts, **fields), mapping)
                 run_draft(call, draft, expected)
                 assert len(calls) == count
             calls.clear()
@@ -204,52 +234,59 @@ def check(api, args):
             print("Smoke, saved direct/grouped drafts, empty downstream and pin retention passed", flush=True)
             if args.previous:
                 assert call("FlowService/GetFlow", id=old_id)["flow"]["nodes"] == original["nodes"]
-                upgraded = save_draft(call, old_id, kind, dict(PUBLIC, groupedPage=True), GROUPED)
+                upgraded = save_draft(call, old_id, kind, dict(posts, groupedPage=True), GROUPED)
                 assert upgraded["publishedVersion"] == original["draftVersion"]
                 run_draft(call, upgraded, [{"postId": 7, "next": 2}])
                 restored = call("VersionService/RestoreVersion", flowId=old_id, version=original["draftVersion"],
                                 expectedDraftVersion=upgraded["draftVersion"])["flow"]
                 assert restored["nodes"] == original["nodes"] and len(calls) == 1
+                auth = ""
                 run_draft(call, restored, [{"postId": 7, "next": 2}])
                 assert len(calls) == 2 and all(method == "GET" for method, _, _ in calls)
-                print("Published 0.1.0 pin, grouped upgrade and rollback passed", flush=True)
+                print("Published 0.2.0 pin, grouped upgrade and rollback passed", flush=True)
+        verify_drafts()
 
-        def create(name, recipe, fields):
-            return call("CredentialService/CreateCredential", name=name, type=recipe, fields=fields)["credential"]["id"]
-
-        accounts = {"": [(NATIVE, ""), (kind, "")]}
-        for strategy in recipes:
-            old = dict(origin=ORIGIN, username="author", password=SECRET) if strategy == "Basic" else dict(origin=ORIGIN, token=SECRET)
-            new = dict(origin=ORIGIN, user="author", password=SECRET) if strategy == "Basic" else old
-            accounts[strategy] = [(NATIVE, create("Old "+strategy, "http"+strategy, old)),
-                                  (kind, create("New "+strategy, recipes[strategy], new))]
         print(kind, recipes, hashlib.sha256(args.bundle.read_bytes()).hexdigest(), flush=True)
-        cases = CASES + ([("timeout", dict(operation="get", postId="7"), "", 1)] if args.timeout else [])
+        cases = CASES + ([
+            ("timeout", dict(operation="get", postId="7"), "Basic", 1),
+            ("write-timeout", dict(operation="createPost", title="Timeout"), "Basic", 1),
+        ] if args.timeout else [])
         for mode, fields, auth, count in cases:
-            config = dict(siteOrigin=ORIGIN, **fields)
+            config = fields.copy()
             if mode != "legacy":
                 config.setdefault("operation", mode)
-            ok = mode not in ("forbidden", "bad-total", "too-many", "lost", "echo", "timeout")
+            ok = mode not in ("forbidden", "bad-total", "too-many", "lost", "echo", "timeout", "write-timeout")
             observed = []
             for node, credential in accounts[auth]:
+                if mode == "write-timeout" and node == old_kind:
+                    continue
                 calls.clear()
                 before = time.monotonic()
-                settings = dict(config, credential=credential) if credential else config.copy()
-                if node == kind and not args.migration and mode in LISTS:
+                settings = dict(config, credential=credential)
+                if node == old_kind:
+                    settings["siteOrigin"] = ORIGIN
+                if mode in LISTS:
                     settings["groupedPage"] = True
+                if node == kind:
+                    op = config.get("operation", "find")
+                    resource = "pages" if op.endswith("Page") else "users" if op.endswith("User") else "posts"
+                    settings["resource"] = LISTS.get(op, resource)
                 result = api.run(call, node, settings, [ITEM])
                 if mode == "timeout":
                     assert 29 <= time.monotonic()-before < 36
+                if mode == "write-timeout":
+                    assert "may have succeeded" in result["error"], result["error"]
                 assert all(s not in json.dumps(result) for s in [SECRET, BASIC, "never-output", *passwords])
                 assert len(calls) == count and result["status"] == ("succeeded" if ok else "failed"), (
                     mode, node, len(calls), result.get("error"))
                 observed.append((calls.copy(), json.loads(result.get("itemsJson") or "[]")))
-            assert observed[0] == observed[1], mode
+            if mode != "write-timeout":
+                assert observed[0] == observed[1], mode
             if mode == "createPost":
                 assert observed[1][1] == [dict(id=7, link=POST["link"], slug="café", status="draft")]
-            if mode in LISTS and not args.migration:
+            if mode in LISTS:
                 calls.clear()
-                direct = dict(config, credential=accounts[auth][1][1]) if auth else config
+                direct = dict(config, resource=LISTS[mode], credential=accounts[auth][1][1])
                 result = api.run(read_all(call), kind, direct, [ITEM])
                 resource = LISTS[mode]
                 projected = {"users": dict(TERM, link=POST["link"]), "tags": TERM, "categories": TERM}
@@ -257,12 +294,13 @@ def check(api, args):
                 assert int(result["total"]) == count
                 assert json.loads(result["itemsJson"]) == [projected.get(resource, POST)] * count, mode
             print(mode, count, "requests per implementation", flush=True)
-        if not args.migration:
-            auth = ""
+        def verify_origins():
+            nonlocal auth, mode
+            auth = "Basic"
             for mode in ("changed", "mixed"):
                 for grouped in (False, True):
                     calls.clear()
-                    result = api.run(call, kind, dict(PUBLIC, pagination="all", groupedPage=grouped),
+                    result = api.run(call, kind, dict(posts, pagination="all", groupedPage=grouped),
                                      [ITEM], collect=True)
                     assert len(calls) == 2 and json.loads(result["itemsJson"]) == []
                     error, = result["failures"]
@@ -271,7 +309,7 @@ def check(api, args):
             inputs = [dict(index=str(i)) for i in range(16)]
             for collect in (True, False):
                 calls.clear()
-                result = api.run(call, kind, dict(PUBLIC, search="{{ $json.index }}"), inputs, collect=collect)
+                result = api.run(call, kind, dict(posts, search="{{ $json.index }}"), inputs, collect=collect)
                 assert [parse_qs(urlsplit(path).query)["search"][0] for _, path, _ in calls] == [
                     str(i) for i in range(16 if collect else 3)]
                 assert SECRET not in json.dumps(result)
@@ -282,50 +320,49 @@ def check(api, args):
                 else:
                     assert result["status"] == "failed"
             print("Atomic pages, empty first input, duplicates, index 15, collect and stop passed", flush=True)
+        verify_origins()
         calls.clear()
         mode, auth = "subdir", "Bearer"
         sub = create("Subdirectory", recipes[auth], dict(origin=ORIGIN+"/blog", token=SECRET))
-        result = api.run(call, kind, dict(siteOrigin=ORIGIN+"/blog", credential=sub), [ITEM])
+        result = api.run(call, kind, dict(credential=sub), [ITEM])
         assert result["status"] == "succeeded" and len(calls) == 1, result.get("error")
         calls.clear()
-        invalid = [(dict(credential=sub), 1), (dict(PAGE, operation="find"), 11),
-                   (dict(DOC, operation="createPost"), 1)]
-        if not args.migration:
-            invalid.append((dict(groupedPage="false"), 1))
+        invalid = [(dict(credential=sub, siteOrigin=ORIGIN), 1), (dict(PAGE, credential=sub), 11),
+                   (dict(DOC, operation="createPost"), 1), (dict(siteOrigin=ORIGIN), 1),
+                   (dict(groupedPage="false", credential=sub), 1), (dict(posts, resource="users"), 1)]
         for fields, n in invalid:
-            result = api.run(call, kind, dict(siteOrigin=ORIGIN, **fields), [ITEM]*n)
-            assert result["status"] == "failed" and not calls
+            try:
+                result = api.run(call, kind, fields, [ITEM]*n)
+            except RuntimeError as err:
+                assert "credential" in str(err).lower() or "valid operation" in str(err), err
+            else:
+                assert result["status"] == "failed"
+            assert not calls
         mode, auth = "batch", "Basic"
         before = len(passwords)
-        result = api.run(call, kind, dict(siteOrigin=ORIGIN, operation="createUser", credential=accounts[auth][1][1],
+        result = api.run(call, kind, dict(resource="users", operation="createUser", credential=accounts[auth][1][1],
                                           username="{{ $json.user }}", email="{{ $json.email }}"),
                          [dict(user=f"user{i}", email=f"user{i}@example.org") for i in range(16)])
         assert result["status"] == "succeeded" and len(passwords)-before == 16
         assert [body["username"] for _, _, body in calls] == [f"user{i}" for i in range(16)]
         assert all(secret not in json.dumps(result) for secret in passwords)
         calls.clear()
-        if args.migration:
-            for old, new, site in [("", "Basic", ORIGIN), ("Basic", "Bearer", ORIGIN),
-                                   ("Bearer", "Basic", ORIGIN), ("", "", "http://blog.example.org:9443")]:
-                flow = call("FlowService/CreateFlow", name="Unsupported WordPress binding")["flow"]
-                start, = flow["nodes"]
-                config = dict(siteOrigin=site, credential=accounts[old][0][1])
-                flow.update(nodes=[start, dict(id="step", type=NATIVE, configJson=json.dumps(config))],
-                            edges=[{"from": start["id"], "to": "step"}])
-                saved = call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])["flow"]
-                preview = call("FlowService/ReviewPluginReplacement", flowId=saved["id"], nodeId="step",
-                               draftVersion=saved["draftVersion"], credentialId=accounts[new][1][1])
-                assert preview["blockers"] and not preview.get("review")
-            for strategy, fields in [("", {}), ("Basic", dict(operation="updatePost", postId="7", status="publish")),
-                                      ("Bearer", dict(search="legacy"))]:
-                api.migration(call, accounts[strategy], dict(siteOrigin=ORIGIN, **fields), activation)
-                assert not calls
-            api.check_second_version(call, args.bundle, activation, flow_id)
+        try:
+            save_draft(call, flow_id, kind, dict(posts, resource="users"), DIRECT)
+        except RuntimeError as err:
+            assert "valid operation" in str(err)
+        else:
+            raise AssertionError("Mismatched operation saved")
+        blocked = create("Private", recipes["Bearer"], dict(origin="https://192.168.10.20/blog", token=SECRET))
+        private = api.run(call, kind, dict(credential=blocked), [ITEM])
+        assert private["status"] == "failed" and not calls
+        mode, auth = "editorial", "Bearer"
+        editorial.verify(api, call, kinds, sub, blocked, activate, PICKERS, calls, args.timeout)
         other = call("TeamService/CreateTenant", name="Second", slug="second")["tenantId"]
         call("TeamService/SwitchTenant", tenantId=other)
         assert not call("PluginService/ListPlugins").get("plugins")
         try:
-            api.run(call, kind, dict(siteOrigin=ORIGIN), [ITEM])
+            api.run(call, kind, posts, [ITEM])
         except RuntimeError as err:
             assert SECRET not in str(err)
         else:
@@ -339,13 +376,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path, default=Path("target/wp.wormation-plugin"))
-    parser.add_argument("--previous", type=Path, help="published 0.1.0 bundle for upgrade and rollback")
+    parser.add_argument("--previous", type=Path, default=Path("target/wordpress-0.2.0.wormation-plugin"),
+                        help="published 0.2.0 bundle for comparison and rollback")
     parser.add_argument("--export-smoke", type=Path)
-    for flag in ["migration", "marketplace", "timeout"]:
+    for flag in ["marketplace", "timeout"]:
         parser.add_argument("--"+flag, action="store_true")
     args = parser.parse_args()
-    if args.migration and (args.previous or args.export_smoke):
-        parser.error("--migration targets the old native replacement pin only")
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))
     import integration
+    if "WORMATION_SERVER" in os.environ:
+        integration.SERVER = Path(os.environ["WORMATION_SERVER"]).resolve()
     check(integration, args)
