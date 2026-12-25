@@ -1,6 +1,8 @@
 id = "wordpress"
-version = "0.3.1"
+version = "0.3.2"
 kinds = ["wordpress.content", "wordpress.upload"]
+hosts_from_credentials = true
+# Non-default HTTPS ports still require an explicit host:port grant.
 tenant_hosts = true
 icon = "plugin:wordpress"
 protocol = "0.3.0"

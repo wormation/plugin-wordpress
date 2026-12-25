@@ -1,17 +1,22 @@
 # WordPress for Wormation
 
-WordPress 0.3.1 provides **WordPress** (`wordpress.content`) and **WordPress
+WordPress 0.3.2 provides **WordPress** (`wordpress.content`) and **WordPress
 Upload Media** (`wordpress.upload`). Use Wormation 0.62.0 or later across the
 CLI, server, editor and workers, with plugin protocol 0.3.0 active.
-Check the bundle against the GitHub release digest. Approve the
-exact HTTPS authority (including non-default ports). For a private site,
-the installation administrator must also allow the address for this tenant.
+Check the bundle against the GitHub release digest. On the standard HTTPS
+port (443), the selected connection authorizes its own host. Leave the host
+list empty. For a different port, approve the exact `host:port` (for example
+`example.org:9443`) under **Manage capabilities** or **Additional tenant
+hosts** when linking a development directory. Private sites also need the
+installation administrator to allow their address for this tenant.
 
 Approve a credential type and set **HTTPS site URL** on the credential,
-e.g. `https://example.org:9443/blog`, without `/wp-json`. Use a username
+e.g. `https://example.org/blog`, without `/wp-json`. Use a username
 and WordPress application password, or a token if the site supports bearer
 authentication. Select that **Connection** on each node. All reads, lookups,
 writes and uploads use its URL, including the port and site path.
+Use the site's canonical hostname, including `www` when required. The
+worker does not follow redirects.
 
 To try `smoke.json`, create an application-password credential named
 `WordPress smoke account`, import the flow and confirm its connection.
@@ -124,12 +129,20 @@ is lost, check WordPress before repeating a write. Automatic retries are disable
 
 ## Upgrade to 0.3.x
 
+Version 0.3.2 lets a credential supply its HTTPS host on port 443. Review
+this change before enabling the new version if you previously relied on
+a fixed list of allowed sites. The credential contract changed. Create a
+new connection for this version and select it on each node. For a linked
+project, use the WordPress credential marked **dev**. If an old node still
+contains a different site URL, replace it in a draft and verify the site
+before running it.
+
 Version 0.3.1 adds the WordPress mark to the package and both nodes.
 The [WordPress icon](assets/wordpress.svg) uses the [Simple Icons WordPress
 path](https://github.com/simple-icons/simple-icons/blob/develop/icons/wordpress.svg).
 
 Keep the old version, credentials and grants enabled for pinned flows and
-queued runs. Install and approve 0.3.1 alongside the previous version. **All operations now
+queued runs. Install and approve 0.3.2 alongside the previous version. **All operations now
 require a connection.** Keep anonymous workflows pinned to 0.2.0 until you
 can provide one. In a draft select the new version, verify the site on the
 new credential and remove any legacy `siteOrigin` from the configuration.

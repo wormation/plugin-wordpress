@@ -198,6 +198,9 @@ def respond(method, path, headers, raw, calls):
             return 400, {"code": "rest_post_invalid_page_number"}
         return 200, [dict(id=i, name=label, title=dict(rendered=label), slug=f"slug-{i}")
                      for i in range(1, 26) for label in ["" if i == 3 else "Duplicate"]]
+    if route == "posts" and method == "GET":
+        assert params["per_page"] == ["10"]
+        return 200, [], {"X-WP-TotalPages": "0"}
     if route in ("posts", "posts/7", "pages/7"):
         assert method == "POST"
         return (201 if route == "posts" else 200), dict(

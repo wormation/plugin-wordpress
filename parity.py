@@ -11,7 +11,8 @@ import editorial
 from urllib.parse import urlsplit, parse_qs
 from uuid import UUID
 
-ORIGIN = "https://blog.example.org:9443"
+STANDARD_ORIGIN = "https://blog.example.org"
+ORIGIN = STANDARD_ORIGIN + ":9443"
 SECRET = "wp-fixture-sentinel"
 BASIC = "Basic " + base64.b64encode(("author:" + SECRET).encode()).decode()
 PICKERS = dict(postId="posts", pageId="pages", authorId="users", userId="users",
@@ -94,6 +95,7 @@ def install(api, call, bundle, marketplace=False):
     p = api.install(call, bundle, "wormation/plugin-wordpress" if marketplace else None)
     packed = json.loads(bundle.read_bytes())
     manifest = packed["manifest"]
+    assert manifest["hosts_from_credentials"] and manifest["tenant_hosts"]
     assert manifest["icon"] == "plugin:wordpress"
     assert manifest["icons"]["wordpress"].startswith("<svg")
     version = manifest["version"]
@@ -104,7 +106,7 @@ def install(api, call, bundle, marketplace=False):
     assert set(p["kinds"]) == set(kinds.values())
     recipes = {r["strategy"]: r["id"] for r in p["credentialRequests"]}
     activation = dict(package="wordpress", version=version, enabled=True,
-                      hosts=[urlsplit(ORIGIN).netloc, "192.168.10.20"], approvedTypes=list(recipes.values()),
+                      hosts=[], approvedTypes=list(recipes.values()),
                       installation=p["installation"], acknowledgeUnsigned=True)
     grants = {(op["kind"], op["operation"]) for op in p["operations"]}
     assert grants == ({(kinds["content"], "choices:" + key) for key in PICKERS}
@@ -120,18 +122,50 @@ def install(api, call, bundle, marketplace=False):
     return kinds, recipes, activation, activate
 
 
+def check_credential_host(api, call, kinds, recipes, calls):
+    """A fresh connection must work before any host has been approved."""
+    create = "CredentialService/CreateCredential"
+    try:
+        call(create, name="Unapproved port", type=recipes["Bearer"],
+             fields=dict(origin=ORIGIN, token=SECRET))
+    except RuntimeError as err:
+        assert "approved host" in str(err) and SECRET not in str(err)
+    else:
+        raise AssertionError("A non-default port needs explicit approval")
+    credential = call(create, name="Standard HTTPS", type=recipes["Basic"],
+                      fields=dict(origin=STANDARD_ORIGIN + "/blog", user="author", password=SECRET))["credential"]["id"]
+    read = kinds["content"]
+    assert api.run(call, read, dict(credential=credential, siteOrigin="https://other.example.org"),
+                   [{}])["status"] == "failed"
+    assert not calls
+    result = api.run(call, read, dict(credential=credential, operation="find"), [{}])
+    assert result["status"] == "succeeded", result.get("error")
+    flow = call("FlowService/CreateFlow", name="Credential host")["flow"]["id"]
+    choices = call("PluginService/LookupPluginChoices", kind=read, credentialId=credential,
+                   flowId=flow, field="postId", parents={"lookupStatus": "publish"})
+    assert choices["choices"][0]["value"] == "1"
+    editorial.respond.payload = bytes(range(256))
+    editorial.respond.mode = "ok"
+    assert editorial.illustration(call, kinds, credential)["upload"]["status"] == "succeeded"
+    assert [(method, urlsplit(path).path) for method, path, _ in calls] == [
+        ("GET", editorial.PREFIX + "posts"), ("GET", editorial.PREFIX + "posts"),
+        ("POST", editorial.PREFIX + "media")]
+    calls.clear()
+    print("Empty host list: find, lookup, upload and unapproved port denial passed", flush=True)
+
+
 def check(api, args):
     calls = []
     passwords = set()
     mode, auth = "legacy", ""
 
     def respond(method, path, headers, raw):
-        if mode == "editorial" and path == "/source":
+        if mode in ("editorial", "credential-host") and path == "/source":
             assert method == "GET" and "Authorization" not in headers
             return 200, editorial.respond.payload
-        assert headers["x-fixture-origin"] == ORIGIN
+        assert headers["x-fixture-origin"] == (STANDARD_ORIGIN if mode == "credential-host" else ORIGIN)
         assert headers.get("Authorization") == {"": None, "Basic": BASIC, "Bearer": "Bearer " + SECRET}[auth]
-        if mode == "editorial":
+        if mode in ("editorial", "credential-host"):
             return editorial.respond(method, path, headers, raw, calls)
         url = urlsplit(path)
         params = parse_qs(url.query)
@@ -198,6 +232,10 @@ def check(api, args):
             assert len(calls) == 1
             calls.clear()
         kinds, recipes, activation, activate = install(api, call, args.bundle, args.marketplace)
+        mode, auth = "credential-host", "Basic"
+        check_credential_host(api, call, kinds, recipes, calls)
+        activation["hosts"] = [urlsplit(ORIGIN).netloc]
+        activate()
         kind = kinds["content"]
         def create(name, recipe, fields):
             return call("CredentialService/CreateCredential", name=name, type=recipe, fields=fields)["credential"]["id"]
