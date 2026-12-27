@@ -430,7 +430,7 @@ impl<'a> Plan<'a> {
         Ok(body)
     }
 
-    pub(super) fn request(&self, origin: &Url, scope: &Source) -> Result<Vec<Value>, String> {
+    pub(super) fn request(&self, origin: &Url, scope: &Source) -> Result<Vec<String>, String> {
         let write = self.write();
         let mut url = origin.clone();
         let path = format!(
@@ -475,13 +475,14 @@ impl<'a> Plan<'a> {
                     e
                 }
             })?;
-        if password.is_some_and(|secret| result.to_string().contains(&secret)) {
+        let item = result.to_string();
+        if password.is_some_and(|secret| item.contains(&secret)) {
             return Err(UNCERTAIN.into());
         }
-        Ok(vec![result])
+        Ok(vec![item])
     }
 
-    fn list(&self, mut url: Url, scope: &Source) -> Result<Vec<Value>, String> {
+    fn list(&self, mut url: Url, scope: &Source) -> Result<Vec<String>, String> {
         let search = self.text("search", scope)?;
         if search.len() > 1024 {
             return Err("search exceeds 1024 bytes".into());
@@ -567,9 +568,13 @@ impl<'a> Plan<'a> {
                 return Err("missing X-WP-TotalPages".into());
             }
             for value in values {
-                let row = self.resource.project(value, false, None, self.metadata)?;
+                // Keep only the final JSON, not a tree for every previous page.
+                let row = self
+                    .resource
+                    .project(value, false, None, self.metadata)?
+                    .to_string();
                 if self.all {
-                    bytes += row.to_string().len() + usize::from(!rows.is_empty());
+                    bytes += row.len() + usize::from(!rows.is_empty());
                     if bytes > MAX_REPLY_BYTES {
                         return Err(LARGE.into());
                     }
@@ -579,8 +584,17 @@ impl<'a> Plan<'a> {
             let next = total.filter(|last| page < *last).map(|_| page + 1);
             if !self.all || next.is_none() {
                 if self.grouped {
-                    let mut group = json!({"nextPage":next});
-                    group[self.resource.path()] = Value::Array(rows);
+                    // The key is a fixed resource name; every row is already
+                    // JSON-encoded. Preserve escaped content without reparsing.
+                    let mut group = String::with_capacity(bytes);
+                    group.push_str(&format!(r#"{{"{}":["#, self.resource.path()));
+                    for (i, row) in rows.into_iter().enumerate() {
+                        if i != 0 {
+                            group.push(',');
+                        }
+                        group.push_str(&row);
+                    }
+                    group.push_str(&format!(r#"],"nextPage":{}}}"#, json!(next)));
                     return Ok(vec![group]);
                 }
                 return Ok(rows);
@@ -681,8 +695,14 @@ pub(super) fn status_error(reply: &host::HttpResponse, write: bool) -> String {
         403 => forbidden(reply),
         404 => "resource not found; check the site and ID",
         429 => "throttled; reduce request volume",
-        200..=299 | 408 | 500..=599 if write => UNCERTAIN,
+        408 => "request timed out; check the site and proxy",
+        500..=599 => "WordPress or its gateway is unavailable; check service health",
+        200..=299 if write => UNCERTAIN,
         _ => "request rejected; check the input and site settings",
     };
-    format!("{message} (HTTP {status})")
+    if write && matches!(status, 408 | 500..=599) {
+        format!("{message} (HTTP {status}); {UNCERTAIN}")
+    } else {
+        format!("{message} (HTTP {status})")
+    }
 }

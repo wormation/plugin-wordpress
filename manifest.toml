@@ -1,5 +1,5 @@
 id = "wordpress"
-version = "0.3.3"
+version = "1.0.0"
 kinds = ["wordpress.content", "wordpress.upload"]
 hosts_from_credentials = true
 # Non-default HTTPS ports still require an explicit host:port grant.
@@ -24,17 +24,19 @@ requires = ["expressions", "binary-upload", "binary-upload-form-data"]
 id = "basic"
 label = "WordPress application password"
 expose = true
-service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true }
-fields = [{ name = "user", label = "Username", secret = false }, { name = "password", label = "Application password", secret = true }]
+service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true, description = "Include the site path without /wp-json. Use Test connection: public posts can load even with an invalid password." }
+fields = [{ name = "user", label = "Username", secret = false }, { name = "password", label = "Application password", secret = true, description = "Generate a separate application password in your WordPress profile." }]
 auth = { kind = "basic", username = "user", password = "password" }
+test_path = "/wp-json/wp/v2/users/me"
 
 [[credential_types]]
 id = "bearer"
 label = "WordPress bearer token"
 expose = true
-service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true }
-fields = [{ name = "token", label = "Token", secret = true }]
+service_url = { label = "HTTPS site URL", placeholder = "https://example.org/blog", path = true, description = "Include the site path without /wp-json. Use Test connection: public posts can load even with an invalid token." }
+fields = [{ name = "token", label = "Token", secret = true, description = "Requires bearer authentication on the site. Enter the token without the Bearer prefix." }]
 auth = { kind = "bearer", token = "token" }
+test_path = "/wp-json/wp/v2/users/me"
 
 [[credential_bindings]]
 type = "basic"

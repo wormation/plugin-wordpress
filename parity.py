@@ -96,6 +96,8 @@ def install(api, call, bundle, marketplace=False):
     packed = json.loads(bundle.read_bytes())
     manifest = packed["manifest"]
     assert manifest["hosts_from_credentials"] and manifest["tenant_hosts"]
+    assert {c["id"]: c["test_path"] for c in manifest["credential_types"]} == {
+        "basic": "/wp-json/wp/v2/users/me", "bearer": "/wp-json/wp/v2/users/me"}
     assert manifest["icon"] == "plugin:wordpress"
     assert manifest["icons"]["wordpress"].startswith("<svg")
     version = manifest["version"]

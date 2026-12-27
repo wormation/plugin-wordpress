@@ -1,6 +1,6 @@
 [package]
 name = "plugin-wordpress"
-version = "0.3.3"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 
@@ -16,6 +16,6 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 mime = "0.3"
 uuid = { version = "1", default-features = false }
-wormation-plugin-sdk = { version = "=0.6.0", features = ["guest-v3", "forms"] }
+wormation-plugin-sdk = { version = "=0.10.0", features = ["guest-v3", "forms"] }
 
 [workspace]

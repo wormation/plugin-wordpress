@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wordpress"
-version = "0.3.3"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "mime",
@@ -896,9 +896,9 @@ dependencies = [
 
 [[package]]
 name = "wormation-plugin-sdk"
-version = "0.6.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "139300a5c26fa352933f2ac181b69cd636e35570ac6b06175deb053e6024679c"
+checksum = "54abcd5a2498e849491e05f80c8c9c91c5ff451ef6221b87027a8a6c9af3ebff"
 dependencies = [
  "serde_json",
  "wit-bindgen",

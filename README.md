@@ -1,6 +1,6 @@
 # WordPress for Wormation
 
-WordPress 0.3.3 provides **WordPress** (`wordpress.content`) and **WordPress
+WordPress 1.0.0 provides **WordPress** (`wordpress.content`) and **WordPress
 Upload Media** (`wordpress.upload`). Use Wormation 0.62.0 or later across the
 CLI, server, editor and workers, with plugin protocol 0.3.0 active.
 Check the bundle against the GitHub release digest. On the standard HTTPS
@@ -17,6 +17,35 @@ authentication. Select that **Connection** on each node. All reads, lookups,
 writes and uploads use its URL, including the port and site path.
 Use the site's canonical hostname, including `www` when required. The
 worker does not follow redirects.
+
+### Verify the connection
+
+Use **Test connection** before running the flow and after rotating a password
+or token. Both connection types send `GET /wp-json/wp/v2/users/me` under
+the configured site path. WordPress requires sign-in for this endpoint.
+**Public posts can load even with an invalid password.** Normal reads and
+pickers use the requested resource directly, without a second sign-in request.
+
+WordPress supports application passwords over HTTPS from version 5.6.
+Generate one for the workflow under **Users → Profile → Application Passwords**.
+Bearer tokens need a site extension that authenticates WordPress REST requests.
+Enter just the token. Use an account with the least access needed: a contributor
+can draft posts, an author can upload files and publish their own posts, and
+editing pages or managing users requires additional permissions. A successful
+connection test confirms sign-in only.
+
+### Troubleshooting
+
+- **401 or failed sign-in:** Check the username and application password or
+  rotate the token. Check that the proxy forwards `Authorization`. Retest
+  the connection even if listing posts works.
+- **404:** Confirm the site URL, pretty permalinks, REST route and record ID.
+  Exclude `/wp-json` from the saved site URL.
+- **429:** Reduce the batch size or schedule requests farther apart. Respect
+  the site's rate limit before running the flow again.
+- **408 or 5xx:** Check WordPress, the proxy and their logs. After an interrupted
+  write, inspect the post, user or media library before retrying. The server
+  may have saved the change even when no receipt reached the workflow.
 
 ### Troubleshoot HTTP 403
 
@@ -70,6 +99,8 @@ to sign in. Updating a role replaces the current roles.
    Approve `binary-upload` and `binary-upload-form-data`. Each input sends
    one `file` part. Split inputs into groups of at most 16. The worker allows
    5,000,000 bytes per file and 64 KiB per upload response. Sites may allow less.
+   When `binary.size` is present, an oversized file stops the whole group
+   before any upload. The worker also checks the actual file size at dispatch.
 2. Select **Media → Update media**, set **Media ID** to `{{ $json.id }}` and
    provide at least one nonblank change: alt text, title or caption. Media
    results contain `id`, plain-text `title`, `alt_text`, `mime_type` and
@@ -132,8 +163,10 @@ total and combines the pages before emitting results. A malformed record
 or inconsistent total fails that input without returning partial results.
 Grouped All pages has `nextPage: null`.
 
-All pages accepts up to ten inputs and stops above 100 pages, 1,000 records
-or 2 MiB of projected JSON per input. Across all windows one execution is
+Each HTTP response and JSON write body is limited to 2 MiB. All pages accepts
+up to ten inputs and stops above 100 pages, 1,000 records or 2 MiB of
+projected JSON per input. That byte count includes the grouped wrapper even
+when returning individual items. Across all windows one execution is
 limited to 100,000 output items and 16 MiB of serialized output, subject to
 lower worker limits. It shares the worker deadline and 1,024-request budget.
 Split large reads. Changes during pagination can shift results. Reads have
@@ -142,7 +175,19 @@ warning. The worker deadline covers the entire invocation, so later items
 can have less time. If the worker interrupts a run or an acknowledgement
 is lost, check WordPress before repeating a write. Automatic retries are disabled.
 
-## Upgrade to 0.3.x
+## Upgrade from 0.3.3 to 1.0.0
+
+Keep 0.3.3 and its credentials enabled for published flows and queued runs.
+Install 1.0.0 alongside it. Approve the required credential types and only
+the lookups and upload capabilities the flow uses. The new connection test
+changes both credential definitions. Create and test a **new connection**
+for 1.0.0, using the same site and account. In the draft upgrade review,
+select the new connection for each WordPress node. The operations, settings,
+output fields and grouping defaults are unchanged. Save, reopen and compare
+a read before publishing. To roll back, restore the previous flow revision
+with its old connection. Check for completed writes before any replay.
+
+## Earlier upgrades to 0.3.x
 
 Version 0.3.2 lets a credential supply its HTTPS host on port 443. Review
 this change before enabling the new version if you previously relied on
@@ -195,7 +240,7 @@ python3 -B parity.py --timeout
 ```
 
 Use a fresh bundle path (`--bundle PATH` for parity) on repeat runs. The
-SDK is pinned to 0.6.0 with `guest-v3` and `forms`; check for the
+SDK is pinned to 0.10.0 with `guest-v3` and `forms`; check for the
 `wormation:node/node@0.3.0` export. The isolated worker sends requests to
 loopback. Parity checks the installed component digest, imports and runs
 the smoke flow, and saves and reopens drafts in both output modes. If a

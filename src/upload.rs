@@ -16,6 +16,14 @@ fn prepare(row: &Value, index: u32) -> Result<File, String> {
         .as_str()
         .filter(|s| uuid::Uuid::parse_str(s).is_ok())
         .ok_or("Provide binary.id from this run")?;
+    // Reject known oversized files before any POST. The worker independently
+    // checks the stored size even if the input omits or changes this hint.
+    if row["binary"]["size"]
+        .as_u64()
+        .is_some_and(|size| size > 5_000_000)
+    {
+        return Err("File exceeds 5,000,000 bytes; reduce its size before uploading".into());
+    }
     let name = render("filename", &source)?;
     let filename = name
         .as_str()

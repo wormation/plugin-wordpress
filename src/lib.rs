@@ -29,23 +29,20 @@ struct Budget {
 impl Budget {
     const EMPTY: Self = Self { items: 0, bytes: 2 }; // JSON array delimiters
 
-    fn encode(&mut self, values: Vec<Value>) -> Result<Vec<String>, &'static str> {
-        if self.items + values.len() > MAX_OUTPUT_ITEMS {
+    fn account(&mut self, items: &[String]) -> Result<(), &'static str> {
+        if self.items + items.len() > MAX_OUTPUT_ITEMS {
             return Err("WordPress output exceeds 100,000 items");
         }
-        let mut encoded = Vec::with_capacity(values.len());
         let mut bytes = self.bytes;
-        for value in values {
-            let item = value.to_string();
-            bytes += item.len() + usize::from(self.items != 0 || !encoded.is_empty());
+        for (index, item) in items.iter().enumerate() {
+            bytes += item.len() + usize::from(self.items + index != 0);
             if bytes > MAX_OUTPUT_BYTES {
                 return Err("WordPress output exceeds 16 MiB");
             }
-            encoded.push(item);
         }
         self.bytes = bytes;
-        self.items += encoded.len();
-        Ok(encoded)
+        self.items += items.len();
+        Ok(())
     }
 }
 
@@ -126,8 +123,8 @@ impl api::exports::wormation::node::node::Guest for WordPress {
                     index: batch.offset + index as u32,
                 };
                 match plan.request(&base, &source) {
-                    Ok(values) => {
-                        let items = budget.encode(values).map_err(|limit| {
+                    Ok(items) => {
+                        budget.account(&items).map_err(|limit| {
                             NodeError::Execution(if plan.write() {
                                 format!("{limit}; {}", operations::UNCERTAIN)
                             } else {
@@ -244,6 +241,20 @@ struct Rendered {
 }
 
 fn plain_text(source: &str) -> String {
+    // Plain titles, names and unmarked content need no DOM or word vector.
+    let mut result = String::new();
+    let mut append = |text: &str| {
+        for word in text.split_whitespace() {
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            result.push_str(word);
+        }
+    };
+    if !source.contains(['<', '&', '\0']) {
+        append(source);
+        return result;
+    }
     let fragment = Html::parse_fragment(source);
     fragment
         .root_element()
@@ -266,9 +277,8 @@ fn plain_text(source: &str) -> String {
             });
             (!hidden).then_some(text.text.as_ref())
         })
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
+        .for_each(append);
+    result
 }
 
 impl Post {

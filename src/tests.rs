@@ -297,6 +297,49 @@ fn forbidden_pages_use_safe_response_specific_guidance() {
 }
 
 #[test]
+fn http_errors_distinguish_outages_and_uncertain_writes_without_leaking_details() {
+    host::VALUES.set(json!({"filename":"été.png","contentType":"image/png"}));
+    for (status, cause, uncertain) in [
+        (401, "authentication failed", false),
+        (404, "resource not found", false),
+        (408, "timed out", true),
+        (429, "throttled", false),
+        (500, "unavailable", true),
+        (503, "unavailable", true),
+        (599, "unavailable", true),
+    ] {
+        let response = || host::HttpResponse {
+            status,
+            body: b"private-detail".to_vec(),
+            headers: vec![("Retry-After".into(), "private-detail".into())],
+        };
+        let check = |rows: Vec<Outcome>, write| {
+            let [Outcome::Failure(error)] = rows.as_slice() else {
+                panic!("expected exactly one failure")
+            };
+            assert!(error.message.contains(cause));
+            assert!(error.message.contains(&format!("HTTP {status}")));
+            assert_eq!(
+                error.message.contains(operations::UNCERTAIN),
+                write && uncertain
+            );
+            assert!(!error.message.contains("private-detail"));
+        };
+        check(run(json!({}), vec![response()]), false);
+        check(
+            run(
+                json!({"operation":"createPost","title":"Draft"}),
+                vec![response()],
+            ),
+            true,
+        );
+        host::REPLIES.set([response()].into());
+        check(upload(vec![file(0)], false).unwrap(), true);
+        assert!(host::REPLIES.take().is_empty());
+    }
+}
+
+#[test]
 fn writes_keep_direct_receipts_and_ignore_grouping() {
     let config = json!({"operation":"createPost","credential":{"url":"https://example.org","type":"basic"},
         "title":"Draft","groupedPage":"ignored"});
@@ -395,6 +438,39 @@ fn all_pages_enforces_page_row_and_projected_byte_limits() {
     let two = |extra| vec![page(remaining / 2), page(remaining - remaining / 2 + extra)];
     assert_eq!(run(config.clone(), two(0)).len(), 2);
     large(two(1));
+    let mut grouped = config.clone();
+    grouped["groupedPage"] = json!(true);
+    let rows = run(grouped.clone(), two(0));
+    let [Outcome::Item(group)] = rows.as_slice() else {
+        panic!()
+    };
+    assert_eq!(group.item.len(), MAX_REPLY_BYTES);
+    assert_eq!(items(&rows)[0].1["users"].as_array().unwrap().len(), 2);
+    assert!(matches!(&run(grouped, two(1))[..], [Outcome::Failure(_)]));
+}
+
+#[test]
+fn grouped_and_direct_pages_match_for_escaped_content() {
+    let mut article = post(1);
+    article["title"]["rendered"] = json!("  A\t &amp; B\n ");
+    article["content"]["rendered"] = json!("  Café\u{a0}  \"guide\" \\ city\r\nwalk  ");
+    let pages = || {
+        vec![
+            reply(json!([article]), Some(2)),
+            reply(json!([post(2)]), Some(2)),
+        ]
+    };
+    let direct = items(&run(json!({"pagination":"all"}), pages()));
+    assert_eq!(direct[0].1["title"], "A & B");
+    assert_eq!(direct[0].1["content"], "Café \"guide\" \\ city walk");
+    let grouped = items(&run(
+        json!({"pagination":"all","groupedPage":true}),
+        pages(),
+    ));
+    assert_eq!(
+        grouped[0].1,
+        json!({"posts":[direct[0].1,direct[1].1],"nextPage":null})
+    );
 }
 
 #[test]
@@ -403,10 +479,10 @@ fn output_budget_counts_escaped_json_and_window_separators() {
         items: MAX_OUTPUT_ITEMS - 1,
         bytes: 10_000_000,
     };
-    assert!(budget.encode(vec![json!({}), json!({})]).is_err());
-    assert!(budget.encode(vec![json!({})]).is_ok());
-    assert!(budget.encode(vec![]).is_ok());
-    assert!(budget.encode(vec![json!({})]).is_err());
+    assert!(budget.account(&["{}".into(), "{}".into()]).is_err());
+    assert!(budget.account(&["{}".into()]).is_ok());
+    assert!(budget.account(&[]).is_ok());
+    assert!(budget.account(&["{}".into()]).is_err());
 
     let config = json!({"resource":"tags","operation":"findTags"});
     // Sixteen 1 MiB slots, counting commas and the two array delimiters.
@@ -682,6 +758,21 @@ fn preflight_all_files_before_sending() {
     host::VALUES.set(json!({"filename":"été.png","contentType":"image/png"}));
     assert!(upload(vec![file(0), json!({"binary":{"id":"foreign"}})], true).is_err());
     assert!(upload((0..17).map(file).collect(), false).is_err());
+}
+
+#[test]
+fn oversized_second_file_blocks_the_whole_upload_before_dispatch() {
+    host::VALUES.set(json!({"filename":"été.png","contentType":"image/png"}));
+    let mut first = file(0);
+    first["binary"]["size"] = json!(5_000_000);
+    let mut second = file(1);
+    second["binary"]["size"] = json!(5_000_001);
+    assert!(matches!(upload(vec![first.clone(),second],true),
+        Err(NodeError::Config(e)) if e.contains("item 1") && e.contains("5,000,000")));
+    let mut receipt = reply(media(), None);
+    receipt.status = 201;
+    host::REPLIES.set([receipt].into());
+    assert_eq!(items(&upload(vec![first], false).unwrap()).len(), 1);
 }
 
 #[test]
